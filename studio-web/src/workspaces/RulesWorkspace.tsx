@@ -236,6 +236,15 @@ export const RulesWorkspace: React.FC<RulesWorkspaceProps> = ({
                     {idx + 1}. {p.rule_id}
                   </span>
                   <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                    {p.has_unbound_inputs && (
+                      <span
+                        className="badge badge-pinned mono"
+                        data-testid={`dag-unbound-${p.rule_id}`}
+                        title="One or more declared role/semantic/layer inputs are unbound or unknown"
+                      >
+                        unbound inputs
+                      </span>
+                    )}
                     <span className="badge badge-derived mono">
                       halo: {p.effective_halo_meters} m
                     </span>
@@ -323,6 +332,65 @@ export const RulesWorkspace: React.FC<RulesWorkspaceProps> = ({
                   </>
                 )}
               </div>
+
+              {(plugin.input_bindings ?? []).length > 0 && (
+                <div
+                  className="property-card"
+                  style={{ padding: 8, display: "flex", flexDirection: "column", gap: 4 }}
+                  data-testid={`rule-bindings-${plugin.rule_id}`}
+                >
+                  <div className="inline-row">
+                    <span className="section-title" style={{ margin: 0, fontSize: 11 }}>
+                      Declared Input Bindings
+                    </span>
+                    {plugin.has_unbound_inputs ? (
+                      <span className="badge badge-pinned">missing / unknown inputs</span>
+                    ) : (
+                      <span className="badge badge-authored">all inputs bound</span>
+                    )}
+                  </div>
+                  {(plugin.input_bindings ?? []).map((b) => (
+                    <div
+                      key={`${b.kind}:${b.key}`}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: 2,
+                        fontSize: 11,
+                        paddingTop: 3,
+                        borderTop: "1px solid var(--border)",
+                      }}
+                      data-testid={`input-binding-${plugin.rule_id}-${b.kind}-${b.key}`}
+                    >
+                      <div className="inline-row">
+                        <span className="mono">
+                          {b.kind}:{b.key}
+                        </span>
+                        <span
+                          className={`badge ${
+                            b.status === "bound"
+                              ? "badge-authored"
+                              : b.status === "bound_unknown"
+                                ? "badge-unknown"
+                                : "badge-pinned"
+                          }`}
+                        >
+                          {b.status === "bound"
+                            ? "bound"
+                            : b.status === "bound_unknown"
+                              ? "unknown value"
+                              : "unbound"}
+                        </span>
+                      </div>
+                      <span className="muted" style={{ fontSize: 10 }}>
+                        {b.status === "bound" && b.matched_sources.length > 0
+                          ? `Matched: ${b.matched_sources.join(", ")}`
+                          : b.message}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              )}
 
               {plugin.parameters.map((spec) => {
                 const d = pDrafts[spec.name] ?? {

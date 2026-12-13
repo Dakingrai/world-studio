@@ -187,6 +187,7 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
                   </span>
                   <span className="muted mono" style={{ fontSize: 10 }}>
                     {a.spec.kind}
+                    {(a.spec.roles ?? []).length > 0 ? ` • ${(a.spec.roles ?? []).join(", ")}` : ""}
                   </span>
                 </div>
               </button>
@@ -217,6 +218,26 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
               Kind: {selectedArchetype.spec.kind} • SHA-256:{" "}
               {selectedArchetype.spec_sha256.slice(0, 16)}…
             </div>
+            <div
+              className="inline-row"
+              style={{ justifyContent: "flex-start", gap: 6, flexWrap: "wrap" }}
+              data-testid="archetype-roles-row"
+            >
+              <span className="muted mono" style={{ fontSize: 11 }}>
+                Roles:
+              </span>
+              {(selectedArchetype.spec.roles ?? []).length > 0 ? (
+                (selectedArchetype.spec.roles ?? []).map((role) => (
+                  <span key={role} className="badge badge-derived mono">
+                    {role}
+                  </span>
+                ))
+              ) : (
+                <span className="muted mono" style={{ fontSize: 11 }}>
+                  none
+                </span>
+              )}
+            </div>
             {selectedArchetype.spec.geometry.allowed_geometry_types.length > 0 && (
               <div className="muted mono" style={{ fontSize: 11 }}>
                 Geometry: {selectedArchetype.spec.geometry.allowed_geometry_types.join(", ")}{" "}
@@ -234,6 +255,7 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
                     <tr>
                       <th>Field</th>
                       <th>Type</th>
+                      <th>Semantic</th>
                       <th>SI / Display</th>
                       <th>Bounds</th>
                     </tr>
@@ -245,6 +267,13 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
                           {f.name} {f.required ? "*" : ""}
                         </td>
                         <td>{f.field_type}</td>
+                        <td className="mono">
+                          {f.semantics ? (
+                            <span className="badge badge-derived mono">{f.semantics}</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
                         <td className="mono">
                           {f.si_unit ?? "—"}
                           {f.display_unit ? ` (${f.display_unit})` : ""}
@@ -271,6 +300,7 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
                     <tr>
                       <th>Field</th>
                       <th>Type</th>
+                      <th>Semantic</th>
                       <th>SI / Display</th>
                       <th>Authority</th>
                     </tr>
@@ -282,6 +312,13 @@ export const CatalogWorkspace: React.FC<CatalogWorkspaceProps> = ({
                           {f.name} {f.required ? "*" : ""}
                         </td>
                         <td>{f.field_type}</td>
+                        <td className="mono">
+                          {f.semantics ? (
+                            <span className="badge badge-derived mono">{f.semantics}</span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
                         <td className="mono">
                           {f.si_unit ?? "—"}
                           {f.display_unit ? ` (${f.display_unit})` : ""}

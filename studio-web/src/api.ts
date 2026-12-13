@@ -57,6 +57,7 @@ export interface FieldSpec {
   name: string;
   label: string;
   field_type: "float" | "int" | "string" | "bool" | "enum" | "range_float" | "season_list" | "json";
+  semantics?: string | null;
   si_unit: string | null;
   display_unit: string | null;
   min_value: number | null;
@@ -74,6 +75,7 @@ export interface RegisteredArchetype {
   spec: {
     archetype_id: string;
     kind: "entity_pair" | "standalone_definition" | "instance_only" | "singleton";
+    roles?: string[];
     display_name: string;
     description: string;
     definition_fields: FieldSpec[];
@@ -258,6 +260,14 @@ export interface RuleParameterSpec {
   description: string;
 }
 
+export interface InputBindingStatus {
+  kind: string;
+  key: string;
+  status: "bound" | "bound_unknown" | "unbound";
+  matched_sources: string[];
+  message: string;
+}
+
 export interface RegisteredRulePlugin {
   rule_id: string;
   version: string;
@@ -278,8 +288,11 @@ export interface RegisteredRulePlugin {
   }>;
   parameters: RuleParameterSpec[];
   resolved_parameters: Record<string, boolean | number | string>;
+  input_bindings?: InputBindingStatus[];
+  has_unbound_inputs?: boolean;
   dirty_chunks: Array<[number, number]>;
   dirty_chunk_count: number;
+  needs_layer_sync?: boolean;
   needs_entity_evaluation: boolean;
   is_dirty: boolean;
   direct_upstream: string[];

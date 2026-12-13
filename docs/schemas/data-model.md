@@ -484,9 +484,36 @@ class ProvenanceValue(BaseModel):
         return self
 ```
 
-### 3.2 Registered Archetypes (`schemas_entities/models.py`)
+### 3.2 Registered Archetypes & Closed Roles/Semantics (`schemas_entities/models.py`, `schemas_entities/semantics.py`)
 
 ```python
+SCHEMA_SEMANTICS_VERSION = 1
+
+class ArchetypeRole(StrEnum):
+    SURFACE_WATER = "surface_water"
+    HABITAT_SPECIES = "habitat_species"
+
+class FieldSemantic(StrEnum):
+    # Singleton fundamentals (single-authority across world singletons)
+    DAY_LENGTH = "day_length"                          # float, s
+    DAYS_PER_YEAR = "days_per_year"                    # float, day
+    AXIAL_TILT = "axial_tilt"                          # float, deg
+    REFERENCE_LATITUDE = "reference_latitude"          # float, deg
+    SEASONS = "seasons"                                # season_list, None
+    MEAN_ANNUAL_RAINFALL = "mean_annual_rainfall"      # float, m
+    MEAN_ANNUAL_TEMP = "mean_annual_temp"              # float, K
+    SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"# float, dK
+    LAPSE_RATE = "lapse_rate"                          # float, K/m
+    # Surface-water spatial feature attributes (requires role surface_water)
+    WATER_CHANNEL_WIDTH = "water_channel_width"        # float, m
+    # Habitat species definition requirements & derived suitability (requires role habitat_species)
+    HABITAT_MOISTURE_RANGE = "habitat_moisture_range"          # range_float, 1
+    HABITAT_GROWING_DAYS_RANGE = "habitat_growing_days_range"  # range_float, day
+    HABITAT_GROWING_DAYS_MIN = "habitat_growing_days_min"      # float, day
+    HABITAT_ELEVATION_RANGE = "habitat_elevation_range"        # range_float, m
+    HABITAT_TEMPERATURE_RANGE = "habitat_temperature_range"    # range_float, K
+    HABITAT_SUITABILITY = "habitat_suitability"                # float, 1 (derived_by_rule required)
+
 class ArchetypeKind(StrEnum):
     ENTITY_PAIR = "entity_pair"                  # Reusable Definition + Instances
     STANDALONE_DEFINITION = "standalone_definition"  # Definitions only
@@ -514,6 +541,7 @@ class FieldSpec(BaseModel):
     name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     label: str
     field_type: FieldType
+    semantics: FieldSemantic | None = None  # Validated against exact field_type + canonical si_unit + placement
     si_unit: str | None = None
     display_unit: str | None = None
     min_value: float | None = None
@@ -534,6 +562,7 @@ class ArchetypeSpec(BaseModel):
 
     archetype_id: str = Field(pattern=r"^[a-z][a-z0-9_-]*$")
     kind: ArchetypeKind
+    roles: list[ArchetypeRole] = Field(default_factory=list)
     display_name: str
     description: str = ""
     definition_fields: list[FieldSpec] = Field(default_factory=list)
