@@ -1,16 +1,18 @@
-# World Studio — Implementation Roadmap & Milestone 1a Test-First Plan
+# World Studio — Implementation Roadmap & Milestone 2.1 / Milestone 3 Test-First Plan
 
 ## 1. Milestone Overview
 
-Only **Milestones 1 (1a, 1b, 1c) and 2** belong to the initial version. Each gate must be documented, implemented, and verified by automated tests (using synthetic `tests/` fixtures only) before advancing.
+Each gate must be documented, implemented, and verified by automated tests (using synthetic/sandbox `tests/` fixtures only—never pre-seeding demo or canon worlds into runtime workspaces) before advancing.
 
 | Milestone | Scope | Exit Gate |
 | --- | --- | --- |
 | **M1a** *(Completed)* | Headless Data Kernel, Single Command Layer, YAML Archetype Registration (all 4 kinds), Singleton Fundamentals/Clock, Immutable Versioned Definitions + Mutable Archival, Direct & Paired Instances + Planar Geometries, Same-Schema `v1->v2` Migration, Snapshots, Non-Destructive Undo/Redo, Canonical Export/Import | **Passed:** 40 unit, AST architecture-guard, integration, and canonical SHA-256 round-trip equivalence tests (`ruff` + `mypy --strict` clean) |
-| **M1b** *(Completed)* | Planar `(0,0)`-centered Chunked Raster Store (`float32` + explicit unknown mask), Cross-Chunk Halos & Mask-Aware Resampling, Content-Addressed Chunk Blobs, Stroke-Level `RasterPatchCommand`, Archetype-Driven Planar Geometries (`instance_geometries`), Interactive 2D HTML5 Canvas Map Shell | **Passed:** 48 Python tests + 4 Vitest tests + end-to-end live browser verification (pan/zoom across negative/positive coords, chunk activation, paint/erase-to-unknown, YAML watercourse drawing, point inspection, UI undo/redo) |
-| **M1c** *(Completed)* | Five Studio Workspaces (World, Catalog, Entities, Rules, History) + Markdown Notes & References; Read-Only Archetype Inspector + YAML Registration UI; Auto-Generated Unit/Provenance Forms; UI Undo/Redo | **Passed:** 56 fast Python tests + property fuzz suite + 8 Vitest tests + end-to-end live browser verification across all workspaces with zero console errors |
-| **M2** *(Completed)* | Editable Sky/Calendar & Climate Fundamentals; Python `RulePlugin` Registry & Halo-Aware Dependency DAG; Soil Moisture, Growing Season & Species Suitability Rasters; Plant Placement, Consistency Warnings, Pinning/Overrides, `rule.explain(target)` Causal Panel | **Passed:** 66 Python tests (including slow 40×300 fuzz & 5,000-event `<100ms` snapshot benchmark) + 9 Vitest tests + end-to-end live browser verification across chunk boundaries |
-| *M3–M5* | *Future out-of-scope: Settlements/Inhabitants/Active Clock (M3), Subjective Memory & Tiered Cognition (M4), 3D Client (M5)* | *Boundaries preserved only; no implementation in M1–M2* |
+| **M1b** *(Completed)* | Planar `(0,0)`-centered Chunked Raster Store (`float32` + explicit unknown mask), Cross-Chunk Halos & Mask-Aware Resampling, Content-Addressed Chunk Blobs, Stroke-Level `RasterPatchCommand`, Archetype-Driven Planar Geometries (`instance_geometries`), Interactive 2D HTML5 Canvas Map Shell | **Passed:** 48 Python tests + 4 Vitest tests + end-to-end live browser verification |
+| **M1c** *(Completed)* | Five Studio Workspaces (World, Catalog, Entities, Rules, History) + Markdown Notes & References; Read-Only Archetype Inspector + YAML Registration UI; Auto-Generated Unit/Provenance Forms; UI Undo/Redo | **Passed:** 56 fast Python tests + property fuzz suite + 8 Vitest tests + end-to-end live browser verification across all workspaces |
+| **M2** *(Completed)* | Editable Sky/Calendar & Climate Fundamentals; Python `RulePlugin` Registry & Halo-Aware Dependency DAG; Soil Moisture, Growing Season & Species Suitability Rasters; Plant Placement, Consistency Warnings, Pinning/Overrides, `rule.explain(target)` Causal Panel | **Passed:** 66 Python tests (including slow 40×300 fuzz & 5,000-event `<100ms` snapshot benchmark) + 9 Vitest tests + end-to-end live browser verification |
+| **M2.1** *(Part A Completed; Part B Next — Prerequisite to M3)* | **Part A *(Completed)*:** Replace all name/field-alias guessing in `rules/_shared.py` and `SimulationRunner` with closed YAML `roles`/`semantics`, registry contract checks, explicit `explain()` role provenance, UI unbound-input warnings, and incremental-vs-full recalculation property fuzzing (`70` fast + `3` slow Python tests passing).<br>**Part B *(Next)*:** Tropical wet/dry rainfall seasonality (`seasonal_rainfall_amplitude`, `wet_season_peak_day`) on climate fundamentals + seasonal `env.soil_moisture` modulation & joint hydrothermal `env.growing_season` (thermal frost + moisture threshold) so tropical moisture and growing days vary across wet and dry seasons. | **Exit Gate:** Tropical climate tests verify wet- vs. dry-season soil moisture shifts, riparian dry-season seepage buffering, and non-uniform tropical growing-season rasters while keeping temperate frost-limited tests & incremental fuzz suite 100% green |
+| **M3** *(Planned — After M2.1b)* | Active World Clock (`1` tick / `N` ticks / `1` day / `next season` + cancelable Studio Play/Pause), Scheduled Events, Multi-Rate `STATEFUL_TICK` Engine & `ProposalValidator` ([ADR-004](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)), Tiered Auto-Snapshot Retention (`keep last K + 1 per season`), and Pre-Industrial Settlement & Ecological Loop (households, kinship, adult/child aging, wood/stone shelters, storage, village school, cultivated fields, carts + iron/mechanical tools; **ADR-003 deferred past M3**) | **Exit Gate:** Bit-exact clock determinism test (`same start + seed + N ticks => identical state hash`), bounded auto-snapshot storage-growth test, live UI clock verification, and **1-Year Sandbox Tropical River Village Acceptance Test** (~10 adults, 6 children, households/kinship, wood/stone shelters, storage, school, carts + iron/mechanical tools) |
+| *Post-M3 (`M3.5+` / `M4` / `M5`)* | *Deferred out of M3: ADR-003 Aggregate/Instance Vegetation Coexistence & `Promote`/`Demote` (`M3.5+`), Per-Inhabitant Subjective Memory & Tiered SLM/LLM Cognition (`M4`), Pluggable 3D Client (`M5`)* | *Boundaries preserved only; no implementation in M3* |
 
 ---
 
@@ -118,3 +120,110 @@ All Milestone 1a tests run against **ephemeral SQLite databases** (`tmp_path` fi
 - [x] Placed plant instances emit non-blocking warnings in unsuitable or uncharted cells; author pins/overrides retain visibility of underlying simulated values.
 - [x] Markdown notes and open-question tags attach to world objects; atomic command history supports non-destructive undo/redo and snapshots.
 - [x] Full world export (with registered archetypes and binary rasters) imports into a fresh SQLite DB passing canonical content-hash equivalence.
+
+---
+
+## 4. Step-by-Step Test-First Implementation Plan for M2.1b & Milestone 3
+
+All tests execute against ephemeral SQLite databases and clearly isolated synthetic/sandbox worlds under `tests/`. Zero villages, canon, or demo worlds are ever seeded into `src/` or the runtime user workspace. **ADR-003 remains completely deferred past M3** (fields and notable trees are `Instances`; broader vegetation stays as M2 suitability rasters).
+
+### Step M2.1b — Tropical Wet/Dry Rainfall Seasonality & Joint Hydrothermal Growing Season (Prerequisite Before M3 Code)
+**Tests written first (`tests/unit/test_tropical_seasonality_m2_1.py`):**
+- `test_tropical_wet_vs_dry_season_soil_moisture_and_riparian_buffer`:
+  - Configure a frost-free tropical world (`reference_latitude = 12 deg`, `mean_annual_temp = 299.15 K`, `seasonal_temp_amplitude = 3.0 dK`, `mean_annual_rainfall = 1.6 m`, `seasonal_rainfall_amplitude = 0.75`, `wet_season_peak_day = 90.0` in a `360`-day year) with a river (`roles: [surface_water]`) and upland hillslope.
+  - Verify upland `soil_moisture` rises during the wet season (around day `90`) and drops sharply during the dry season (around day `270`), while river-adjacent floodplain cells retain elevated moisture through the dry season via riparian seepage.
+- `test_tropical_growing_season_is_hydrothermally_bounded_not_whole_year_everywhere`:
+  - Confirm that instead of returning `360 days` everywhere (frost-only behavior), `env.growing_season` (`v1.1.0`) returns ~`170–220` moisture-favorable growing days on dry upland slopes and ~`320–360` days along the river seepage corridor.
+  - Confirm `rule.explain()` exposes `thermal_favorable_days`, `moisture_favorable_days`, and `joint_growing_days`.
+- `test_temperate_uniform_rainfall_preserves_frost_driven_growing_season`:
+  - Confirm temperate highland worlds with `seasonal_rainfall_amplitude = 0.0` (or legacy minimal schemas without seasonality) preserve M2 frost-limited growing-season results and keep `test_incremental_recalc_fuzz.py` 100% green.
+
+**Implementation:**
+- Add `SEASONAL_RAINFALL_AMPLITUDE` (`float`, `1`, `[0, 1]`) and `WET_SEASON_PEAK_DAY` (`float`, `day`) to `schemas_entities/semantics.py`.
+- Upgrade `simulation/rules/soil_moisture.py` (`v1.1.0`), `simulation/rules/growing_season.py` (`v1.1.0`), and `simulation/runner.py` (marking clock-modulated derived layers dirty when `StepClock` / `AdvanceClock` changes orbital day while rainfall seasonality is active).
+
+---
+
+### Step M3.1 — Extended SI Units & Closed v2 Settlement, Household/Kinship, School & Pre-Industrial Semantics
+**Tests written first (`tests/unit/test_m3_settlement_semantics.py`):**
+- `test_extended_si_units_orbital_years_area_yield_and_daily_rations`:
+  - Verify conversions and range checks for `yr` (world-local orbital years), `t <-> kg`, `kg/m^2 <-> kg/ha, t/ha`, and `kg/day <-> g/day` in both Python and Vitest (`studio-web/src/units.test.ts`).
+- `test_register_m3_settlement_archetypes_and_reject_non_preindustrial_power`:
+  - Verify registration of `inhabitant`, `household`, `shelter` (`timber_wood` / `cut_stone`), `storage_structure`, `cultivated_field`, `education_building` (school), `tool_or_vehicle` (wooden carts, iron tools, mechanical tools), and `construction_material`.
+  - Verify `RegisterArchetypeCommand` rejects unknown roles/semantics, wrong SI units, or any `power_source` enum admitting motorized or electrical power (`motor`, `diesel`, `electric`, etc.).
+- `test_household_and_kinship_relationship_validation`:
+  - Verify navigable relationships (`member_of_household`, `parent_of`, `partner_of`, `kin_of`, `occupies_shelter`, `tends_field`, `uses_storage`, `enrolled_at`, `teaches_at`), rejecting `parent_of` cycles and surfacing `KINSHIP_AGE_INCONSISTENCY` when a parent's `inhabitant_age <=` a child's `inhabitant_age`.
+
+**Implementation:**
+- `schemas_entities/units.py`, `studio-web/src/units.ts`, `schemas_entities/semantics.py` (`SCHEMA_SEMANTICS_VERSION = 2`), `schemas_entities/validator.py`, `core/commands/handlers/entities.py`.
+
+---
+
+### Step M3.2 — Active Clock Engine, Scheduled Events, Proposal Validator, Determinism & Auto-Snapshot Retention (ADR-004)
+**Tests written first (`tests/integration/test_stateful_clock_and_retention.py`):**
+- `test_proposal_validator_enforces_bounds_conservation_and_pin_immunity`:
+  - Verify `ProposalValidator` clamps/rejects out-of-range or negative-inventory proposals, conserves mass across `TransferInventoryProposal`, and **never** overwrites `EpistemicState.PINNED` properties (recording `simulated_value` while keeping the author's pinned override intact).
+- `test_clock_determinism_identical_start_seed_and_ticks_yield_identical_state_hash`:
+  - Build two identical seeded worlds `W_a` and `W_b` with scheduled events and multi-rate `STATEFUL_TICK` rules.
+  - Advance `W_a` by `N` ticks in one batch (`advance_ticks(N)`), advance `W_b` via mixed discrete steps (`1` tick, `1` day, `next_season`) totaling `N` ticks, and export/import `W_a` mid-run into `W_c` for the remaining ticks.
+  - Assert `compute_current_state_hash(W_a) == compute_current_state_hash(W_b) == compute_current_state_hash(W_c)` bit-for-bit.
+- `test_auto_snapshot_retention_policy_and_bounded_storage_growth`:
+  - Configure daily auto-snapshots (`keep_recent = 8`, `keep_one_per_season = True`), create 2 manual author snapshots, and step through `400` world days (`> 1` full year across 4 seasons).
+  - Assert both manual snapshots survive untouched, total auto-snapshots are `<= 8 + elapsed_seasons` (with one anchor retained per elapsed season), and SQLite `snapshots` byte/row storage growth plateaus rather than growing linearly with elapsed days.
+- `test_adr001_undo_refused_on_stateful_tick_mutated_target_and_allowed_on_untouched_note`:
+  - Verify `UndoCommand` raises `UndoBlockedBySimulationError` (directing to `RestoreSnapshot`) when a subsequent `stateful_tick` event mutated the target entity, while undoing an unrelated Markdown note edit succeeds cleanly.
+
+**Implementation:**
+- `persistence/schema.py` (idempotent `snapshots.is_auto` / `season_key` columns), `persistence/_writers.py`, `persistence/queries.py`, `core/clock.py` (`ScheduledEvent`, retention settings), `simulation/proposals.py` (`StateTransitionProposal`, `ProposalValidator`), `core/commands/handlers/simulation.py` (`ApplyStatefulTickCommand`), `core/commands/handlers/history.py` (tiered auto-snapshot pruning), `simulation/runner.py` (`advance_ticks`).
+
+---
+
+### Step M3.3 — Stateful Pre-Industrial Settlement, Crop, Household, School & Aging Rule Plugins
+**Tests written first (`tests/integration/test_m3_settlement_rules.py`):**
+- `test_crop_cycle_growth_dry_stress_and_harvest_readiness`:
+  - Verify `agro.crop_cycle` advances `crop_growth_progress` inside moisture/temperature ranges, penalizes `crop_health` under dry-season upland drought while river-seepage fields thrive, and computes `harvestable_yield_mass` from planar polygon area ($m^2$) × `crop_base_yield` × `crop_health`.
+- `test_household_labor_preindustrial_tools_carts_shelter_maintenance_and_school`:
+  - Verify `civ.household_work_and_school` staffs `education_building` with assigned adult teacher(s), increments enrolled children's `education_progress` (and emits `UNSTAFFED_SCHOOL` if no adult teaches), boosts field cultivation with iron/mechanical tools, hauls harvested grain into `storage_structure` using wooden carts, and maintains wood/stone `shelter` condition.
+- `test_metabolism_rations_and_child_to_adult_transition`:
+  - Verify `civ.metabolism_and_aging` withdraws adult vs. child daily rations from household/village storage, ages inhabitants by `1 / days_per_year` `yr` per world day, transitions a youth crossing `adulthood_age` from `"child"` (attending school) to `"adult"` (contributing household labor), and surfaces `FOOD_SHORTAGE` when stores run dry.
+
+**Implementation:**
+- `simulation/rules/crop_cycle.py`, `simulation/rules/household_work_and_school.py`, `simulation/rules/metabolism_and_aging.py`, and `simulation/rules/__init__.py`.
+
+---
+
+### Step M3.4 — FastAPI Clock/Simulation Endpoints & Studio Web Active Clock, Kinship & Snapshot Retention UI
+**Tests written first (`tests/integration/test_m3_clock_api.py` + Vitest):**
+- Verify `POST /api/worlds/{world_id}/clock/advance` (`ticks` or `until: "next_day" | "next_season"`), `PATCH /api/worlds/{world_id}/clock/config`, and `POST/DELETE /api/worlds/{world_id}/clock/schedule`.
+- Studio Web (`App.tsx`, `HistoryWorkspace.tsx`, `EntitiesWorkspace.tsx`):
+  - Active Clock transport bar: Pause / cancelable Play loop, `+1 Tick`, `+1 Day`, `Next Season`, live calendar/season readout, and auto-snapshot retention configuration (`interval`, `keep last K`, `1 per season`).
+  - History workspace: Auto vs. Manual snapshot badges (`season_key` tags) + Scheduled Events queue panel.
+  - Entities workspace: Household & kinship navigation pills (`household`, `parents/children/partners`, `shelter`, `fields`, `school`), `life_stage` / `inhabitant_age` / `education_progress` / inventory display.
+- Verify live in the built-in browser with zero console errors.
+
+---
+
+### Step M3.5 — 1-Year Sandbox Tropical River Village Acceptance Gate
+**Acceptance test (`tests/integration/test_m3_tropical_village_year.py`):**
+- Author a complete **sandbox world** (strictly isolated from canon and runtime workspace) representing a **pre-industrial tropical river village**:
+  - **Environment:** Tropical river (`roles: [surface_water]`), valley/upland terrain across chunk boundaries, warm frost-free climate with wet/dry monsoon rainfall seasonality.
+  - **Demography & Kinship:** `10 adults` and `6 children` across `4 households` with explicit `parent_of`, `partner_of`, and `kin_of` relationships (including one `15.5 yr` youth who reaches `16.0 yr` adulthood mid-year).
+  - **Buildings & Fields:** Wood and stone `shelter` buildings (`timber_wood`, `cut_stone`), a village `storage_structure` (granary), a village `education_building` (**school**) staffed by an adult teacher with the children enrolled, and riparian + upland `cultivated_field` polygons.
+  - **Pre-Industrial Technology:** Catalog `tool_or_vehicle` definitions for wooden handcarts/oxcarts, iron hoes/sickles, and a mechanical grain mill (zero motor vehicles or electricity).
+- Step deterministically through **at least one full orbital year (`360` days)** and verify:
+  1. Wet- vs. dry-season soil moisture and crop growth differentiation between riparian and upland fields.
+  2. Full agricultural & domestic loop: planting → growth → harvest with iron/mechanical tools → cart transport into storage → daily household ration consumption → shelter upkeep.
+  3. Children attend the school and gain `education_progress`; the `15.5 yr` youth comes of age mid-year and transitions to adult status.
+  4. Tiered auto-snapshot retention preserves the last `K` + 1 anchor snapshot per season with bounded storage growth.
+  5. Replaying from `tick = 0` with the same `prng_seed` (and across canonical export/import into a fresh SQLite DB) produces the **exact same `compute_current_state_hash`** at the end of Year 1.
+
+---
+
+## 5. Milestone 3 Success Criteria Checklist
+
+- [ ] **M2.1a *(Done)*:** Zero name/field-alias guessing in rules or runner; closed `roles`/`semantics` enforced at registration and surfaced in `explain()` and Studio Web.
+- [ ] **M2.1b:** Tropical wet/dry rainfall seasonality (`seasonal_rainfall_amplitude`, `wet_season_peak_day`) modulates `soil_moisture` and joint hydrothermal `growing_season_days` across wet and dry seasons.
+- [ ] **ADR-003 Deferred:** No `vegetation_zone` reconciliation or `Promote`/`Demote` commands in M3; fields and notable trees are `Instances` and wider vegetation stays as M2 suitability rasters.
+- [ ] **Settlement, Households, Kinship, Age & School:** Closed v2 roles/semantics support adults vs. children, households, kinship graphs, wood/stone shelters, storage, cultivated fields, a village school, and strictly pre-industrial carts + iron/mechanical tools.
+- [ ] **Deterministic Active Clock & Retention:** Discrete stepping (`1` tick / `N` ticks / `1` day / `next season`) + cancelable Play/Pause UI + `same start + seed + N ticks => identical state hash` test + bounded auto-snapshot retention (`last K + 1 per season`) storage-growth test.
+- [ ] **1-Year Tropical River Village Acceptance Gate:** Sandbox village (~10 adults, 6 children) authored and stepped deterministically through `>= 1` full year end-to-end.

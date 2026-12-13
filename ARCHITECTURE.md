@@ -56,7 +56,8 @@ daydream/
 │   ├── decisions/
 │   │   ├── ADR-001-non-destructive-undo.md
 │   │   ├── ADR-002-planar-chunks-halos-unknown-masks.md
-│   │   └── ADR-003-aggregate-vs-instance-vegetation.md
+│   │   ├── ADR-003-aggregate-vs-instance-vegetation.md
+│   │   └── ADR-004-stateful-clock-proposals-and-snapshot-retention.md
 │   ├── schemas/
 │   │   ├── data-model.md                # Authoritative SQLite DDL + Pydantic v2 models
 │   │   └── canonical-export-hash.md     # Export directory layout & SHA-256 hash spec
@@ -208,4 +209,5 @@ Every entity property and spatial value distinguishes five epistemic states:
 
 - [ADR-001: Non-Destructive Undo, Redo & Snapshot Branching](docs/decisions/ADR-001-non-destructive-undo.md)
 - [ADR-002: Planar Chunk Layout, Explicit Unknown Masks & Cross-Chunk Halo Reads](docs/decisions/ADR-002-planar-chunks-halos-unknown-masks.md)
-- [ADR-003: Aggregate Raster vs. Individual Instance Vegetation Coexistence (Design Doc Only — Deferred Past M2)](docs/decisions/ADR-003-aggregate-vs-instance-vegetation.md)
+- [ADR-003: Aggregate Raster vs. Individual Instance Vegetation Coexistence (Design Doc Only — Deferred Past M3)](docs/decisions/ADR-003-aggregate-vs-instance-vegetation.md)
+- [ADR-004: Active World Clock, Multi-Rate Stateful Simulation, Action-Proposal Contract & Auto-Snapshot Retention](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)

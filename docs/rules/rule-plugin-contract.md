@@ -1,19 +1,21 @@
-# World Studio — Modular RulePlugin Contract & First Causal Slice (M2)
+# World Studio — Modular RulePlugin Contract, Tropical Seasonality (M2.1) & Stateful Settlement Loop (M3)
 
-This document specifies the Python `RulePlugin` interface, halo-aware dependency DAG, two-tier explainability (`rule.explain(target)`), and the Milestone 2 First Causal Slice rules.
+This document specifies the Python `RulePlugin` interface, halo-aware dependency DAG, two-tier explainability (`rule.explain(target)`), the Milestone 2 / M2.1 environmental slice (including tropical wet/dry rainfall seasonality), and the Milestone 3 stateful settlement & active-clock rules ([ADR-004](../decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)).
 
 ---
 
 ## 1. Architectural Boundaries for Rules
 
-1. **Pure evaluators, never direct DB writers:** Rule plugins read singleton fundamental instances, definitions, instances (with indexed `instance_geometries`), and halo-padded NumPy raster tiles via a read-only `RuleReadContext`. Rules return derived outputs (`RasterTile`, `ConsistencyWarning`, derived entity properties); `SimulationRunner` writes derived rasters to the mutable `derived_raster_cache` and records a metadata-only recalculation event (`rule_id`, `rule_version`, `params_sha256`, `touched_chunks`, `output_sha256`) via `CommandBus`.
-2. **Closed Roles & Field Semantics (`SCHEMA_SEMANTICS_VERSION = 1`):** Rules NEVER guess inputs by substring-matching `archetype_id`, display name, or field name aliases. Instead:
-   - Archetype YAMLs explicitly declare closed `roles` (`surface_water`, `habitat_species`) and field-level `semantics` (`day_length`, `days_per_year`, `axial_tilt`, `reference_latitude`, `seasons`, `mean_annual_rainfall`, `mean_annual_temp`, `seasonal_temp_amplitude`, `lapse_rate`, `water_channel_width`, `habitat_moisture_range`, `habitat_growing_days_range`, `habitat_growing_days_min`, `habitat_elevation_range`, `habitat_temperature_range`, `habitat_suitability`).
-   - `RegisterArchetypeCommand` validates `roles` and `semantics` against exact `field_type`, canonical `si_unit`, placement (`definition_fields` vs `instance_fields`), and world-wide single-authority on singleton `FieldSemantic` declarations.
+1. **Pure evaluators, never direct DB writers:**
+   - `STATELESS_DERIVED` plugins read singleton fundamental instances, definitions, instances (with indexed `instance_geometries`), and halo-padded NumPy raster tiles via a read-only `RuleReadContext` (`PRAGMA query_only = ON`) and return derived outputs (`RasterTile`, `ConsistencyWarning`, derived entity properties).
+   - `STATEFUL_TICK` plugins also read strictly through `RuleReadContext` and emit declarative `StateTransitionProposal` envelopes (`set_instance_property`, `adjust_inventory`, `transfer_inventory`, `schedule_event`), which `ProposalValidator` validates against schema bounds, conservation laws, and `EpistemicState.PINNED` locks before `SimulationRunner` commits `ApplyStatefulTickCommand` via `CommandBus` ([ADR-004](../decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)).
+2. **Closed Roles & Field Semantics (`SCHEMA_SEMANTICS_VERSION = 2`):** Rules NEVER guess inputs by substring-matching `archetype_id`, display name, or field name aliases. Instead:
+   - Archetype YAMLs explicitly declare closed `roles` (`surface_water`, `habitat_species`, `inhabitant`, `household`, `shelter`, `storage_structure`, `cultivated_field`, `education_building`, `tool_or_vehicle`, `construction_material`) and field-level `semantics`.
+   - `RegisterArchetypeCommand` validates `roles` and `semantics` against exact `field_type`, canonical `si_unit`, placement (`definition_fields` vs `instance_fields`), pre-industrial `power_source` constraints, and world-wide single-authority on singleton `FieldSemantic` declarations.
    - `RuleRegistry.register` validates every plugin's `InputRef` / `OutputRef` role and semantic contracts (including compatible `si_unit` on semantic outputs).
-3. **Explicit unknown propagation (zero silent Earth defaults):** Rules MUST inspect `tile.valid` masks and `ProvenanceValue.epistemic_state` and NEVER treat `unknown` inputs as `0.0` or substitute hidden fallback constants (e.g., missing `lapse_rate` or missing `seasons` propagates `unknown` and surfaces in `input_bindings` rather than synthesizing defaults).
-4. **Deterministic execution:** Any stochastic rule draws randomness solely from `ctx.rng(scope)` seeded from `(world.prng_seed, rule_id, rule_version, tick, cx, cy)`.
-5. **No ADR-003 implementation in M1–M2:** Aggregate-vs-instance vegetation reconciliation (ADR-003) is deferred past M2.
+3. **Explicit unknown propagation (zero silent Earth defaults):** Rules MUST inspect `tile.valid` masks and `ProvenanceValue.epistemic_state` and NEVER treat `unknown` inputs as `0.0` or substitute hidden fallback constants.
+4. **Deterministic execution:** Any stochastic rule draws randomness solely from `ctx.rng(scope)` seeded from `(world.prng_seed, rule_id, rule_version, tick, cx, cy)`. Same starting state + `prng_seed` + `N` ticks MUST yield bit-identical `compute_current_state_hash`.
+5. **No ADR-003 implementation in M1–M3:** Aggregate-vs-instance vegetation reconciliation and `Promote`/`Demote` commands ([ADR-003](../decisions/ADR-003-aggregate-vs-instance-vegetation.md)) are deferred past M3. In M3, cultivated fields and notable trees are `Instances`, and wider vegetation remains represented by the M2 suitability rasters.
 
 ---
 
@@ -84,6 +86,9 @@ class RuleMetadata(BaseModel):
     update_mode: UpdateMode
     halo_meters: float = Field(ge=0.0)
     halo_param_name: str | None = None
+    cadence_mode: Literal["every_n_ticks", "per_world_day"] = "every_n_ticks"
+    cadence_ticks: int = Field(default=1, ge=1)
+    cadence_param_name: str | None = None
     inputs: list[InputRef]
     outputs: list[OutputRef]
     depends_on_rules: list[str] = Field(default_factory=list)
@@ -92,11 +97,27 @@ class RuleMetadata(BaseModel):
 
 ---
 
-## 3. Milestone 2 — First Causal Slice Pipeline
+## 3. Milestone 2 & M2.1 — Environmental & Tropical Seasonality Pipeline (`STATELESS_DERIVED`)
 
-| Rule ID | `halo_meters` | Declared Inputs | Outputs | Unknown & Pin Semantics |
+Why M2.1 is required before M3: a frost-only growing-season rule returns `"whole year"` everywhere in warm low-latitude tropics, and annual-mean rainfall alone makes wet and dry seasons indistinguishable. M2.1 upgrades `env.soil_moisture` and `env.growing_season` with wet/dry seasonal rainfall modulation:
+
+$$R_{\text{eff}}(d) = R_{\text{mean}} \cdot \Big(1 + A_{\text{rain}} \cos\!\Big(\frac{2\pi (d - d_{\text{wet}})}{Y}\Big)\Big), \qquad A_{\text{rain}} \in [0, 1]$$
+
+| Rule ID | `halo_meters` | Declared Inputs | Outputs | Unknown, Seasonality & Pin Semantics |
 | --- | --- | --- | --- | --- |
-| `env.soil_moisture` | `500.0` (`seepage_halo_m`) | `singleton_semantic:mean_annual_rainfall`, `raster_layer:elevation`, `instance_role:surface_water` (optional `water_channel_width` semantic; queried via `instance_geometries` bbox expanded by `seepage_halo_m`) | `raster_layer:soil_moisture` (`0..1`, `8m/cell` in `derived_raster_cache`) | Unknown rainfall or elevation yields unknown cell. Explain output cites `roles: [surface_water]` provenance; arbitrary building names (`springfield_cottage`, `riverside_inn`) are ignored unless role is declared. |
-| `env.growing_season` | `0.0` | `singleton_semantic:{days_per_year,seasons,reference_latitude,mean_annual_temp,seasonal_temp_amplitude,lapse_rate}`, `raster_layer:elevation` | `raster_layer:growing_season_days` (`day`, `8m/cell` in `derived_raster_cache`) | Any missing/unknown singleton semantic or elevation cell yields unknown output cell (no silent lapse-rate or sinusoid fallback). |
-| `eco.species_suitability` | `0.0` | Effective `soil_moisture` (`pin_override` over `derived_raster_cache`), effective `growing_season_days`, `elevation`, `definition_role:habitat_species` (+ optional `mean_annual_temp`, `lapse_rate` when species declares `habitat_temperature_range`) | `raster_layer_prefix:suitability__` (`suitability__<definition_id>__v<definition_version>`, `0..1`, `8m/cell`) | Unknown inputs yield unknown suitability (never `0.0`). |
-| `eco.plant_instance_check` | `0.0` | `instance_role:habitat_species` (`instance_geometries` `Point`) + `raster_layer_prefix:suitability__` | `instance_property_semantic:habitat_suitability` + non-blocking `consistency_warning` (`UNCHARTED_LOCATION`, `UNSUITABLE_HABITAT`, `UNSUITABLE_GEOMETRY`) | Distinguishes uncharted cells from unsuitable habitat while respecting pinned overrides; clearing geometry resets unpinned `habitat_suitability` to `unknown`. |
+| `env.soil_moisture` (`v1.1.0`) | `500.0` (`seepage_halo_m`) | `singleton_semantic:mean_annual_rainfall`, optional `singleton_semantic:{seasonal_rainfall_amplitude,wet_season_peak_day,day_length,days_per_year}`, `raster_layer:elevation`, `instance_role:surface_water` | `raster_layer:soil_moisture` (`0..1`, `8m/cell` in `derived_raster_cache`) | When `seasonal_rainfall_amplitude` is bound on a singleton, modulates rainfall at current clock orbital day $d$ (if bound as `UNKNOWN`, propagates `UNKNOWN`; if unbound on legacy minimal schemas, uses annual mean and reports `unbound` in `input_bindings`). In the dry season, upland hillslopes dry out while riparian cells near `surface_water` retain river seepage. |
+| `env.growing_season` (`v1.1.0`) | `500.0` (`seepage_halo_m`, when moisture-gated) | `singleton_semantic:{days_per_year,seasons,reference_latitude,mean_annual_temp,seasonal_temp_amplitude,lapse_rate}`, optional `singleton_semantic:{mean_annual_rainfall,seasonal_rainfall_amplitude,wet_season_peak_day}`, `raster_layer:elevation`, `instance_role:surface_water` | `raster_layer:growing_season_days` (`day`, `8m/cell` in `derived_raster_cache`) | **Joint hydrothermal growing season:** counts orbital days satisfying **both** $T(x, y, d) \ge T_{\text{frost}}$ **and** (when rainfall semantics are bound) $M(x, y, d) \ge M_{\text{wilt}}$ (`wilting_moisture_threshold`, default `0.22`). Differentiates tropical wet-season uplands (~170–220 d/yr) from riparian floodplains (~320–365 d/yr) while preserving frost-limited highland behavior. `explain()` exposes `thermal_favorable_days`, `moisture_favorable_days`, and `joint_growing_days`. |
+| `eco.species_suitability` | `0.0` | Effective `soil_moisture`, effective `growing_season_days`, `elevation`, `definition_role:habitat_species` | `raster_layer_prefix:suitability__` (`0..1`, `8m/cell`) | Unknown inputs yield unknown suitability (never `0.0`). |
+| `eco.plant_instance_check` | `0.0` | `instance_role:habitat_species` (`Point`) + `raster_layer_prefix:suitability__` | `instance_property_semantic:habitat_suitability` + `consistency_warning` | Distinguishes uncharted cells from unsuitable habitat while respecting pinned overrides. |
+
+---
+
+## 4. Milestone 3 — Stateful Pre-Industrial Settlement & Ecological Loop (`STATEFUL_TICK`)
+
+All M3 stateful rules execute on world-day cadence (`cadence_mode = "per_world_day"`, or configurable `cadence_ticks`) via `ProposalValidator` -> `ApplyStatefulTickCommand`:
+
+| Rule ID | Cadence | Consumed Roles, Semantics & Relationships | Emitted Proposals & Warnings |
+| --- | --- | --- | --- |
+| `agro.crop_cycle` | `1 world day` | `cultivated_field` (`Polygon` area in $m^2$, `crop_maturation_days`, `crop_base_yield`, `crop_moisture_range`, `crop_temperature_range`, `crop_growth_progress`, `crop_health`, `harvestable_yield_mass`), current seasonal `soil_moisture`, elevation-adjusted seasonal temperature | Advances `crop_growth_progress` when field-centroid moisture & temperature fall inside crop tolerance; applies drought/flood/cold penalty to `crop_health` outside tolerance; converts mature (`progress >= 1.0`) crop into `harvestable_yield_mass = area_m2 * crop_base_yield * crop_health`. |
+| `civ.household_work_and_school` | `1 world day` | `inhabitant`, `household`, `shelter`, `storage_structure`, `cultivated_field`, `education_building`, `tool_or_vehicle`, `construction_material`; relationships `member_of_household`, `occupies_shelter`, `tends_field`, `uses_storage`, `enrolled_at`, `teaches_at` | **Adults (`age >= adulthood_age`):** (1) Assigned teachers staff `education_building`; (2) remaining household adults tend/plant fields (boosted by `cultivation_speed_multiplier` of household iron/mechanical tools), harvest & haul `harvestable_yield_mass` into `storage_structure` (`haul_capacity_mass` boosted by wooden carts, clamped to `storage_capacity_mass`), and maintain wood/stone `shelter` `structural_condition`. **Children (`age < adulthood_age`):** attend `enrolled_at` `education_building` when staffed, incrementing `education_progress` (`s` / `hr`) and updating `current_activity`. Emits `UNSTAFFED_SCHOOL`, `STORAGE_FULL`, or `SHELTER_DEGRADED` warnings when applicable. |
+| `civ.metabolism_and_aging` | `1 world day` | `inhabitant` (`inhabitant_age`, `adulthood_age`, `life_stage`, `adult_daily_ration`, `child_daily_ration`, `nutrition_level`, `energy_level`), `household` / `storage_structure` (`food_stock_mass`), kinship relationships (`parent_of`, `partner_of`, `kin_of`) | Increments `inhabitant_age` by `1 / days_per_year` `yr`; transitions `life_stage` `"child" -> "adult"` upon crossing `adulthood_age`; withdraws daily rations from linked household/communal `storage_structure` (`adult_daily_ration` vs `child_daily_ration`); updates `nutrition_level` and `energy_level`; validates kinship age consistency (`KINSHIP_AGE_INCONSISTENCY`, `FOOD_SHORTAGE`, `UNSHELTERED_HOUSEHOLD`). |

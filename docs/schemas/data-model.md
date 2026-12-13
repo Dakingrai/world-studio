@@ -1,13 +1,13 @@
 # World Studio — SQLite Data Model & Pydantic v2 Specification
 
-This document is the authoritative schema specification for **Milestone 1a–2**. SQLite (3.45+, WAL mode, `PRAGMA foreign_keys = ON`, `STRICT` tables) serves as the single working source of truth.
+This document is the authoritative schema specification for **Milestones 1a–3 (including M2.1)**. SQLite (3.45+, WAL mode, `PRAGMA foreign_keys = ON`, `STRICT` tables) serves as the single working source of truth.
 
 ---
 
 ## 1. Core Design Invariants
 
 1. **Zero silent defaults to zero:** Every property on singleton fundamentals, definitions, and instances is wrapped in `ProvenanceValue(value, si_unit, epistemic_state, ...)` where `epistemic_state = "unknown"` requires `value = None`.
-2. **SI units internally:** All numeric quantities are persisted in canonical SI units (`m`, `K`, `s`, `deg`, `K/m`, `m/m`, `1/m^2`, `day`, `1` for dimensionless fractions). Display units (`°C`, `mm/yr`, `km`, `ha`) live purely in schema metadata and UI converters.
+2. **SI units internally:** All numeric quantities are persisted in canonical SI / world-orbital units (`m`, `m^2`, `K`, `dK`, `s`, `day`, `yr`, `deg`, `K/m`, `m/m`, `1/m^2`, `kg`, `kg/m^2`, `kg/day`, `1` for dimensionless fractions). Display units (`°C`, `mm`, `km`, `ha`, `t`, `kg/ha`, `t/ha`, `g/day`, `hr`) live purely in schema metadata and UI converters. Note `day` and `yr` denote world-local orbital days and years resolved via the world's registered calendar fundamentals rather than hardcoded Earth constants.
 3. **Fundamentals as Registered Singleton Archetypes:** Planetary, astronomical/calendar, and regional climate fundamentals are **not** hardcoded tables or fixed Pydantic classes. They are registered from YAML as `kind: singleton` Archetypes and instantiated as world-scoped singleton `instances`. Seasons are either **derived** from `axial_tilt_deg` + `reference_latitude_deg` (+ `days_per_year`) or **authored/pinned** using standard property provenance—never dual-authored.
 4. **Unified Archetype-Driven Entities & Planar Geometries:** There is no hardcoded `vector_features` table or `feature_type` enum. Feature types (rivers, ponds, regions, buildings, roads, trees) come strictly from registered Archetypes:
    - `entity_pair`: Reusable Catalog `Definition` + individual `Instances` bound to `(definition_id, definition_version)`.
@@ -419,6 +419,8 @@ CREATE TABLE snapshots (
     description           TEXT NOT NULL DEFAULT '',
     event_seq             INTEGER NOT NULL,
     world_tick            INTEGER NOT NULL,
+    is_auto               INTEGER NOT NULL DEFAULT 0 CHECK (is_auto IN (0, 1)),
+    season_key            TEXT,
     canonical_root_sha256 TEXT NOT NULL,
     state_bundle_json     TEXT NOT NULL,
     created_at            TEXT NOT NULL,
@@ -487,25 +489,39 @@ class ProvenanceValue(BaseModel):
 ### 3.2 Registered Archetypes & Closed Roles/Semantics (`schemas_entities/models.py`, `schemas_entities/semantics.py`)
 
 ```python
-SCHEMA_SEMANTICS_VERSION = 1
+SCHEMA_SEMANTICS_VERSION = 2
 
 class ArchetypeRole(StrEnum):
+    # M2 environmental & ecological roles
     SURFACE_WATER = "surface_water"
     HABITAT_SPECIES = "habitat_species"
+    # M3 pre-industrial settlement, demography, agriculture & education roles
+    INHABITANT = "inhabitant"
+    HOUSEHOLD = "household"
+    SHELTER = "shelter"
+    STORAGE_STRUCTURE = "storage_structure"
+    CULTIVATED_FIELD = "cultivated_field"
+    EDUCATION_BUILDING = "education_building"
+    TOOL_OR_VEHICLE = "tool_or_vehicle"
+    CONSTRUCTION_MATERIAL = "construction_material"
 
 class FieldSemantic(StrEnum):
     # Singleton fundamentals (single-authority across world singletons)
-    DAY_LENGTH = "day_length"                          # float, s
-    DAYS_PER_YEAR = "days_per_year"                    # float, day
-    AXIAL_TILT = "axial_tilt"                          # float, deg
-    REFERENCE_LATITUDE = "reference_latitude"          # float, deg
-    SEASONS = "seasons"                                # season_list, None
-    MEAN_ANNUAL_RAINFALL = "mean_annual_rainfall"      # float, m
-    MEAN_ANNUAL_TEMP = "mean_annual_temp"              # float, K
-    SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"# float, dK
-    LAPSE_RATE = "lapse_rate"                          # float, K/m
+    DAY_LENGTH = "day_length"                                  # float, s
+    DAYS_PER_YEAR = "days_per_year"                            # float, day
+    AXIAL_TILT = "axial_tilt"                                  # float, deg
+    REFERENCE_LATITUDE = "reference_latitude"                  # float, deg
+    SEASONS = "seasons"                                        # season_list, None
+    MEAN_ANNUAL_RAINFALL = "mean_annual_rainfall"              # float, m
+    SEASONAL_RAINFALL_AMPLITUDE = "seasonal_rainfall_amplitude"# float, 1 ([0, 1] M2.1 wet/dry modulation)
+    WET_SEASON_PEAK_DAY = "wet_season_peak_day"                # float, day (M2.1 peak wet-season orbital day)
+    MEAN_ANNUAL_TEMP = "mean_annual_temp"                      # float, K
+    SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"        # float, dK
+    LAPSE_RATE = "lapse_rate"                                  # float, K/m
+
     # Surface-water spatial feature attributes (requires role surface_water)
-    WATER_CHANNEL_WIDTH = "water_channel_width"        # float, m
+    WATER_CHANNEL_WIDTH = "water_channel_width"                # float, m
+
     # Habitat species definition requirements & derived suitability (requires role habitat_species)
     HABITAT_MOISTURE_RANGE = "habitat_moisture_range"          # range_float, 1
     HABITAT_GROWING_DAYS_RANGE = "habitat_growing_days_range"  # range_float, day
@@ -513,6 +529,41 @@ class FieldSemantic(StrEnum):
     HABITAT_ELEVATION_RANGE = "habitat_elevation_range"        # range_float, m
     HABITAT_TEMPERATURE_RANGE = "habitat_temperature_range"    # range_float, K
     HABITAT_SUITABILITY = "habitat_suitability"                # float, 1 (derived_by_rule required)
+
+    # M3 Inhabitant demography, needs & education (requires role inhabitant)
+    ADULTHOOD_AGE = "adulthood_age"                            # float, yr (definition_fields: adult >= threshold)
+    ADULT_DAILY_RATION = "adult_daily_ration"                  # float, kg/day (definition_fields)
+    CHILD_DAILY_RATION = "child_daily_ration"                  # float, kg/day (definition_fields)
+    INHABITANT_AGE = "inhabitant_age"                          # float, yr (instance_fields)
+    LIFE_STAGE = "life_stage"                                  # enum {"child", "adult"}, None (instance_fields)
+    NUTRITION_LEVEL = "nutrition_level"                        # float, 1 ([0, 1], instance_fields)
+    ENERGY_LEVEL = "energy_level"                              # float, 1 ([0, 1], instance_fields)
+    EDUCATION_PROGRESS = "education_progress"                  # float, s (display hr, instance_fields)
+    CURRENT_ACTIVITY = "current_activity"                      # string, None (instance_fields)
+
+    # M3 Households, shelters, storage, materials & school buildings
+    MATERIAL_DURABILITY_YEARS = "material_durability_years"    # float, yr (definition_fields, construction_material)
+    PRIMARY_MATERIAL = "primary_material"                      # string, None (references construction_material slug)
+    SHELTER_CAPACITY = "shelter_capacity"                      # int, None (shelter)
+    STUDENT_CAPACITY = "student_capacity"                      # int, None (education_building)
+    STRUCTURAL_CONDITION = "structural_condition"              # float, 1 ([0, 1], shelter/storage/education_building)
+    STORAGE_CAPACITY_MASS = "storage_capacity_mass"            # float, kg (storage_structure / household)
+    FOOD_STOCK_MASS = "food_stock_mass"                        # float, kg (storage_structure / household)
+    EQUIPMENT_INVENTORY = "equipment_inventory"                # json, None ({tool_slug: count} on household/storage)
+
+    # M3 Cultivated fields & crops (requires role cultivated_field)
+    CROP_MATURATION_DAYS = "crop_maturation_days"              # float, day (definition_fields)
+    CROP_BASE_YIELD = "crop_base_yield"                        # float, kg/m^2 (display kg/ha, definition_fields)
+    CROP_MOISTURE_RANGE = "crop_moisture_range"                # range_float, 1 (definition_fields)
+    CROP_TEMPERATURE_RANGE = "crop_temperature_range"          # range_float, K (definition_fields)
+    CROP_GROWTH_PROGRESS = "crop_growth_progress"              # float, 1 ([0, 1], instance_fields)
+    CROP_HEALTH = "crop_health"                                # float, 1 ([0, 1], instance_fields)
+    HARVESTABLE_YIELD_MASS = "harvestable_yield_mass"          # float, kg (instance_fields)
+
+    # M3 Pre-industrial tools & carts (requires role tool_or_vehicle)
+    POWER_SOURCE = "power_source"                              # enum {"manual", "animal_draft", "mechanical_water_wind"}
+    CULTIVATION_SPEED_MULTIPLIER = "cultivation_speed_multiplier" # float, 1 (definition_fields)
+    HAUL_CAPACITY_MASS = "haul_capacity_mass"                  # float, kg (definition_fields)
 
 class ArchetypeKind(StrEnum):
     ENTITY_PAIR = "entity_pair"                  # Reusable Definition + Instances
@@ -649,3 +700,53 @@ class DerivedRecalculationMetadata(BaseModel):
     touched_chunks: list[tuple[int, int]]
     output_sha256: str
 ```
+
+### 3.6 Household, Kinship & Settlement Relationships (M3)
+
+M3 models households, kinship, agricultural tenure, shelter occupancy, and school enrollment via the `relationships` table (validated against each registered Archetype's `allowed_relationships`):
+
+| `rel_type` | `source_kind` Role | `target_kind` Role | Semantics & Consistency Checks |
+| --- | --- | --- | --- |
+| `member_of_household` | `inhabitant` | `household` | Binds an adult or child to a domestic unit sharing shelter, provisions, and tools. |
+| `parent_of` | `inhabitant` | `inhabitant` | Directed kinship link; emits `KINSHIP_AGE_INCONSISTENCY` warning if `parent.inhabitant_age <= child.inhabitant_age` and rejects directed cycles. |
+| `partner_of` | `inhabitant` | `inhabitant` | Adult partnership/spousal kinship link (emits warning if either endpoint is `< adulthood_age`). |
+| `kin_of` | `inhabitant` | `inhabitant` | General extended kinship link (sibling, grandparent, cousin) with optional `properties: {"relation": "..."}`. |
+| `occupies_shelter` | `household` | `shelter` | Assigns a household to a wood/stone shelter; emits `SHELTER_OVER_CAPACITY` warning if members exceed `shelter_capacity`. |
+| `tends_field` | `household` | `cultivated_field` | Assigns cultivation & harvest responsibility for a field polygon to a household. |
+| `uses_storage` | `household` | `storage_structure` | Connects a household to a household or communal granary/storehouse for harvest deposits and daily ration withdrawals. |
+| `enrolled_at` | `inhabitant` | `education_building` | Enrolls a child (`inhabitant_age < adulthood_age`) at a school building. |
+| `teaches_at` | `inhabitant` | `education_building` | Assigns an adult instructor (`inhabitant_age >= adulthood_age`) to staff a school building. |
+
+### 3.7 World Clock Auto-Snapshot Configuration & Retention (`WorldClockState` + `SnapshotRecord`)
+
+`WorldClockState` (persisted in `world_clock.prng_state_json` + `scheduled_events_json`) includes deterministic auto-snapshot retention parameters (see [ADR-004](../decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)):
+
+```python
+class ScheduledEvent(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    schedule_id: str
+    due_tick: int = Field(ge=1)
+    priority: int = 100
+    event_type: str
+    target_id: str
+    proposer_rule_id: str | None = None
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+class WorldClockState(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    current_tick: int = Field(default=0, ge=0)
+    seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+    is_paused: bool = True
+    prng_seed: int
+    prng_step_counter: int = Field(default=0, ge=0)
+    scheduled_events: list[ScheduledEvent] = Field(default_factory=list)
+    auto_snapshot_interval_ticks: int | None = Field(default=None, ge=1)
+    auto_snapshot_keep_recent: int = Field(default=10, ge=1)
+    auto_snapshot_keep_one_per_season: bool = True
+```
+
+- Manual author snapshots (`is_auto = False`) are **never** pruned automatically.
+- Auto-snapshots (`is_auto = True`) record `season_key` (`f"y{year}:{active_season_id}"` when calendar is known, else `None`) and prune older non-anchor auto-snapshots atomically so total auto-snapshots never exceed `auto_snapshot_keep_recent + elapsed_seasons`.

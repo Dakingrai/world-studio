@@ -98,7 +98,7 @@ For each collection section containing `(canonical_key, item_bytes)` pairs:
 | Section Key | Canonical Items Included |
 | --- | --- |
 | `world_meta` | Single canonical JSON of `worlds` row |
-| `clock` | Single canonical JSON of `WorldClockState` (including PRNG state & scheduled events) |
+| `clock` | Single canonical JSON of `WorldClockState` (including PRNG state, scheduled events, and auto-snapshot retention settings) |
 | `archetypes` | Key: `f"{archetype_id}__v{archetype_version}"`, value: canonical JSON of `RegisteredArchetype` |
 | `definitions` | Key: `f"{definition_id}__v{definition_version}"`, value: canonical JSON of immutable `DefinitionRecord` |
 | `definition_status` | Key: `f"{definition_id}__v{definition_version}"`, value: canonical JSON of `DefinitionStatusRecord` |
@@ -110,7 +110,7 @@ For each collection section containing `(canonical_key, item_bytes)` pairs:
 | `spatial_layers` | Key: `layer_id`, value: canonical JSON of `RasterLayerRecord` |
 | `spatial_authored_rasters` | Key: `f"{layer_id}/{plane}/{cx}/{cy}"` for `plane in ("authored", "pin_override")`, value: `wsr1_bytes` |
 | `historical_raster_blobs` | Key: `blob_sha256` for all blobs in `raster_blobs` referenced by world chunks/events/snapshots, value: `wsr1_bytes` |
-| `snapshots` | Key: `snapshot_id`, value: canonical JSON of `SnapshotRecord` (whose `canonical_root_sha256` is the current-state-only fingerprint `compute_current_state_hash`) |
+| `snapshots` | Key: `snapshot_id`, value: canonical JSON of `SnapshotRecord` (including `is_auto`, `season_key`, and `canonical_root_sha256` current-state-only fingerprint `compute_current_state_hash`) |
 | `undo_state` | Single canonical JSON of `undo_stack`, `redo_stack`, `last_event_seq`, `event_chain_sha256` |
 | `events` | Running SHA-256 event-chain commitment (`H_0 = SHA-256(b"")`, `H_i = SHA-256(f"{H_{i-1}}:{seq:012d}:{event_sha256}\n")`), maintained in O(1) on append in `undo_state.event_chain_sha256` and recomputed from every line of `events/events.jsonl` on import |
 

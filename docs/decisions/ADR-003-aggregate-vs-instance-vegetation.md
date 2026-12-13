@@ -1,6 +1,6 @@
 # ADR-003: Aggregate Raster vs. Individual Instance Vegetation Coexistence
 
-- **Status:** Design Document Only — Deferred (Not Implemented in M1 or M2)
+- **Status:** Design Document Only — Deferred Past Milestone 3 (Not Implemented in M1, M2, or M3)
 - **Date:** 2026-12-13
 - **Deciders:** World Studio Architecture
 - **Related:** `VISION.md` (Principle 10), `docs/decisions/ADR-002-planar-chunks-halos-unknown-masks.md`, `docs/rules/rule-plugin-contract.md`
@@ -87,10 +87,10 @@ Because both representations share the same reconciliation contract, transitioni
 ## 4. Scope Across Milestones
 
 > [!IMPORTANT]
-> **Implementation Deferral:** ADR-003 is retained as an architectural design record only. **None of ADR-003 (neither `vegetation_zone` reconciliation nor `Promote`/`Demote` commands) is implemented in Milestone 1 or Milestone 2.** Because spatial features are archetype-driven instances with optional planar geometries (`instance_geometries`), this design can be introduced cleanly in Milestone 3+ as a new registered archetype + ecological rule without altering the M1–M2 data kernel.
+> **Implementation Deferral:** ADR-003 is retained as an architectural design record only. **None of ADR-003 (neither `vegetation_zone` reconciliation nor `Promote`/`Demote` commands) is implemented in Milestone 1, Milestone 2, or Milestone 3.** In Milestone 3, cultivated fields and notable trees are authored as individual `Instances`, while wider vegetation remains represented by the Milestone 2 species suitability rasters. Because spatial features are archetype-driven instances with optional planar geometries (`instance_geometries`), this design can be introduced cleanly after Milestone 3 without altering the M1–M3 data kernel.
 
-- **M1–M2:** Not implemented.
-- **M3+:** Register a vegetation zone archetype (carrying `representation_mode`), implement `spatial/vegetation.py` residual reconciliation, and add `PromoteRegionToInstancesCommand` / `DemoteRegionToAggregateCommand`.
+- **M1–M3:** Not implemented (cultivated fields and notable trees are `Instances`; broader vegetation stays as M2 suitability rasters; no `Promote`/`Demote` commands).
+- **Post-M3 (M3.5+):** Register a vegetation zone archetype (carrying `representation_mode`), implement `spatial/vegetation.py` residual reconciliation, and add `PromoteRegionToInstancesCommand` / `DemoteRegionToAggregateCommand`.
 
 ---
 

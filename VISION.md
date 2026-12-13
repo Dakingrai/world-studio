@@ -28,10 +28,13 @@ Every architectural choice in World Studio is evaluated against ten governing pr
 9. **Plausibility Over Realism** — The goal is an internally consistent, believable world rather than an exhaustively slow scientific simulator.
 10. **Progressive Fidelity & Multi-Scale Representation** — Different regions coexist at different levels of detail (e.g., coarse aggregate vegetation density rasters vs. fine individually placed plant instances) with explicit rules preventing double-counting and enabling scale transitions (see [ADR-003](docs/decisions/ADR-003-aggregate-vs-instance-vegetation.md)).
 
-## 4. Future Boundaries (Out of Scope for Initial Version M1–M2)
+## 4. Milestone Progression & Future Boundaries
 
-The initial version delivers Milestones **1a, 1b, 1c, and 2**. Future milestones are bounded cleanly in the data model now without premature implementation:
+Milestones **1a, 1b, 1c, 2, and M2.1a** (closed roles/semantics replacing name guessing) are complete. Current active work targets **M2.1b** (tropical wet/dry rainfall seasonality) and **Milestone 3**:
 
-- **M3 — Settlements, Inhabitants & Active Clock:** Active world clock progression, scheduled events, multi-rate rule ticks, and persistent inhabitant entities (using the same Archetype/Definition/Instance system).
-- **M4 — Subjective Memory & Tiered Autonomous Cognition:** Strictly separated subjective memory graphs per inhabitant (isolated from objective world tables), driven by tiered cognition (`rules -> SLMs -> LLMs`) under an *Agent Proposes, World Engine Validates & Executes via Command Layer* contract, with nondeterministic external outputs logged inside immutable event payloads for replay.
-- **M5 — 3D Client & Explorability:** External/pluggable 3D rendering clients consuming canonical planar coordinates, rasters, vectors, and instances without coupling to the persistence or simulation kernel.
+- **M2.1 — Declared Roles/Semantics & Tropical Rainfall Seasonality (Prerequisite to M3):** Closed `ArchetypeRole` / `FieldSemantic` bindings (`M2.1a`, completed) plus wet/dry seasonal rainfall modulation and joint hydrothermal growing-season evaluation (`M2.1b`) so soil moisture and crop growth vary meaningfully across tropical wet and dry seasons.
+- **M3 — Pre-Industrial Settlements, Households/Kinship, School & Active Clock:** Deterministic multi-rate active world clock ([ADR-004](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)), scheduled events, tiered auto-snapshot retention (`keep last K + one per season`), action-proposal validation via `CommandBus`, and pre-industrial settlement dynamics (households, kinship, adult/child aging, wood/stone shelters, storage, village school, carts, iron/mechanical tools, and seasonal fields—validated on a sandbox tropical river village stepped deterministically through a full year).
+- **Post-M3 Boundaries (Strictly Deferred Past M3):**
+  - **ADR-003 Aggregate vs. Instance Vegetation Coexistence (`M3.5+`):** Deferred past M3; in M3, cultivated fields and notable trees are `Instances` while wider vegetation stays as M2 suitability rasters (no `Promote`/`Demote` commands yet).
+  - **M4 — Subjective Memory & Tiered Autonomous Cognition:** Strictly separated subjective memory graphs per inhabitant (isolated from objective world tables), driven by tiered cognition (`rules -> SLMs -> LLMs`) under the same *Agent Proposes, World Engine Validates & Executes via Command Layer* contract, with nondeterministic external outputs logged inside immutable event payloads for replay.
+  - **M5 — 3D Client & Explorability:** External/pluggable 3D rendering clients consuming canonical planar coordinates, rasters, vectors, and instances without coupling to the persistence or simulation kernel.
