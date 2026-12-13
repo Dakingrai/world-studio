@@ -24,15 +24,21 @@ interface FieldDraft {
   jsonText: string;
 }
 
-function buildInitialDrafts(
+export function buildInitialDrafts(
   fields: FieldSpec[],
-  props?: Record<string, ProvenanceValue>,
+  props: Record<string, ProvenanceValue> | undefined,
+  allowProgressiveUnknown: boolean,
 ): Record<string, FieldDraft> {
   const out: Record<string, FieldDraft> = {};
   for (const f of fields) {
     const pv = props?.[f.name];
     const activeUnit = f.display_unit ?? f.si_unit;
-    const isUnknown = !pv || pv.epistemic_state === "unknown" || pv.value === null || pv.value === undefined;
+    const rawIsUnknown =
+      !pv || pv.epistemic_state === "unknown" || pv.value === null || pv.value === undefined;
+    // Required fields (when not in progressive singleton mode) open their empty input immediately
+    // while still refusing submission if left blank (never defaulting to 0!).
+    const effectivelyRequired = f.required && !allowProgressiveUnknown;
+    const isUnknown = effectivelyRequired ? false : rawIsUnknown;
 
     let scalar = "";
     let rangeMin = "";
@@ -110,15 +116,15 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
   testIdPrefix = "prop",
 }) => {
   const [drafts, setDrafts] = useState<Record<string, FieldDraft>>(() =>
-    buildInitialDrafts(fields, initialProperties),
+    buildInitialDrafts(fields, initialProperties, allowProgressiveUnknown),
   );
   const [pinInputs, setPinInputs] = useState<Record<string, string>>({});
   const [localError, setLocalError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
   useEffect(() => {
-    setDrafts(buildInitialDrafts(fields, initialProperties));
-  }, [fields, initialProperties]);
+    setDrafts(buildInitialDrafts(fields, initialProperties, allowProgressiveUnknown));
+  }, [fields, initialProperties, allowProgressiveUnknown]);
 
   const handleUnitChange = (field: FieldSpec, nextUnit: string) => {
     setDrafts((prev) => {
@@ -205,6 +211,9 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
             payload[f.name] = num;
           }
         } else if (f.field_type === "string" || f.field_type === "enum") {
+          if (f.field_type === "string" && d.scalar.trim() === "" && effectivelyRequired) {
+            throw new Error(`Enter a value for '${f.label}'.`);
+          }
           payload[f.name] = d.scalar;
         } else if (f.field_type === "bool") {
           payload[f.name] = d.boolVal;
@@ -276,7 +285,9 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
       {extraHeaderFields}
 
       {fields.map((f) => {
-        const d = drafts[f.name] ?? buildInitialDrafts([f], initialProperties)[f.name];
+        const d =
+          drafts[f.name] ??
+          buildInitialDrafts([f], initialProperties, allowProgressiveUnknown)[f.name];
         const pv = initialProperties?.[f.name];
         const state: EpistemicState = pv?.epistemic_state ?? (d.isUnknown ? "unknown" : "authored");
         const compatibleUnits = getCompatibleUnits(f.si_unit);
@@ -379,6 +390,7 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
                   <label className="muted" style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}>
                     <input
                       type="checkbox"
+                      data-testid={`${testIdPrefix}-known-toggle-${f.name}`}
                       checked={!d.isUnknown}
                       onChange={(e) =>
                         setDrafts((prev) => ({
