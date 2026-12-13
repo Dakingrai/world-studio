@@ -352,6 +352,28 @@ def test_snapshots_undoable_restore_and_world_branching(tmp_path: Path) -> None:
     assert [d.definition_version for d in repo.list_definitions(branched_id)] == [1]
 
 
+def test_snapshot_fingerprint_is_current_state_only(tmp_path: Path) -> None:
+    from world_studio.core.commands.models import StepClockCommand
+
+    bus, repo, world_id = _setup(tmp_path)
+    s_base = bus.execute(
+        CreateSnapshotCommand(world_id=world_id, snapshot_id="s_base", label="Base")
+    )
+    base_sha = s_base.data["canonical_root_sha256"]
+    assert compute_current_state_hash(repo, world_id) == base_sha
+
+    bus.execute(StepClockCommand(world_id=world_id, ticks=5))
+    assert compute_current_state_hash(repo, world_id) != base_sha
+
+    bus.execute(UndoCommand(world_id=world_id))
+    assert compute_current_state_hash(repo, world_id) == base_sha
+
+    bus.execute(StepClockCommand(world_id=world_id, ticks=9))
+    bus.execute(RestoreSnapshotCommand(world_id=world_id, snapshot_id="s_base"))
+    assert compute_current_state_hash(repo, world_id) == base_sha
+
+
+@pytest.mark.slow
 def test_snapshot_fingerprint_is_current_state_only_and_under_100ms_at_5000_events(
     tmp_path: Path,
 ) -> None:

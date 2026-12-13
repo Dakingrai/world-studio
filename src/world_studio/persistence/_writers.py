@@ -683,6 +683,14 @@ def garbage_collect_derived_cache(db: Database, *, world_id: str | None = None) 
         return cur.rowcount
 
 
+def delete_rule_config(tx: WriteTransaction, *, world_id: str, rule_id: str) -> None:
+    conn = _check_tx(tx)
+    conn.execute(
+        "DELETE FROM rule_configs WHERE world_id = ? AND rule_id = ?",
+        (world_id, rule_id),
+    )
+
+
 def upsert_rule_config(
     tx: WriteTransaction,
     *,

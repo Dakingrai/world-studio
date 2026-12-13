@@ -55,30 +55,31 @@ def export_world(db: Database, world_id: str, export_dir: Path | str) -> str:
         raise ValidationError(f"Export directory '{out}' must be empty or non-existent")
     out.mkdir(parents=True, exist_ok=True)
 
-    repo = ReadRepository(db)
-    digest = compute_canonical_world_hash(repo, world_id)
+    outer_repo = ReadRepository(db)
+    with outer_repo.snapshot_session() as repo:
+        digest = compute_canonical_world_hash(repo, world_id)
 
-    world = repo.get_world(world_id)
-    clock = repo.get_world_clock(world_id)
-    undo_state = repo.get_undo_state(world_id)
-    archetypes = repo.list_archetypes(world_id)
-    definitions = repo.list_definitions(world_id, include_archived=True, include_retracted=True)
-    def_statuses = repo.list_all_definition_statuses(world_id)
-    instances = repo.list_instances(world_id, include_deleted=True)
-    relationships = repo.list_relationships(world_id, include_deleted=True)
-    notes = repo.list_notes(world_id, include_deleted=True)
-    rule_configs = repo.list_rule_configs(world_id)
-    chunk_records = repo.list_all_chunk_records(world_id)
-    layers = repo.list_raster_layers(world_id)
-    chunk_refs = repo.list_raster_chunk_refs(world_id)
-    snapshots = repo.list_snapshots(world_id)
-    events = repo.list_events(world_id)
+        world = repo.get_world(world_id)
+        clock = repo.get_world_clock(world_id)
+        undo_state = repo.get_undo_state(world_id)
+        archetypes = repo.list_archetypes(world_id)
+        definitions = repo.list_definitions(world_id, include_archived=True, include_retracted=True)
+        def_statuses = repo.list_all_definition_statuses(world_id)
+        instances = repo.list_instances(world_id, include_deleted=True)
+        relationships = repo.list_relationships(world_id, include_deleted=True)
+        notes = repo.list_notes(world_id, include_deleted=True)
+        rule_configs = repo.list_rule_configs(world_id)
+        chunk_records = repo.list_all_chunk_records(world_id)
+        layers = repo.list_raster_layers(world_id)
+        chunk_refs = repo.list_raster_chunk_refs(world_id)
+        snapshots = repo.list_snapshots(world_id)
+        events = repo.list_events(world_id)
 
-    referenced_shas = collect_world_referenced_blob_shas(repo, world_id)
-    raw_wsr_by_sha: dict[str, bytes] = {}
-    for sha in referenced_shas:
-        blob = repo.get_raster_blob(sha)
-        raw_wsr_by_sha[sha] = decompress_wsr1(blob["data"])
+        referenced_shas = collect_world_referenced_blob_shas(repo, world_id)
+        raw_wsr_by_sha: dict[str, bytes] = {}
+        for sha in referenced_shas:
+            blob = repo.get_raster_blob(sha)
+            raw_wsr_by_sha[sha] = decompress_wsr1(blob["data"])
 
     manifest = {
         "export_format_version": EXPORT_FORMAT_VERSION,

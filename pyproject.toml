@@ -31,7 +31,10 @@ packages = ["src/world_studio"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src", "."]
-addopts = "-q --strict-markers"
+addopts = "-q --strict-markers -m 'not slow'"
+markers = [
+    "slow: long-running randomized fuzz and scale benchmarks (run with: pytest -m slow)",
+]
 
 [tool.ruff]
 line-length = 100

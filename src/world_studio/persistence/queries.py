@@ -186,6 +186,19 @@ class ReadRepository:
             with self._db.read_connection() as conn:
                 yield conn
 
+    @contextmanager
+    def snapshot_session(self) -> Iterator[ReadRepository]:
+        """Bind multiple read queries to a single consistent point-in-time read connection."""
+        if self._bound_conn is not None:
+            yield self
+            return
+        with self._db.read_connection() as conn:
+            conn.execute("BEGIN DEFERRED")
+            try:
+                yield ReadRepository.on_connection(self._db, conn)
+            finally:
+                conn.execute("ROLLBACK")
+
     # --- Worlds & Clock ---
     def list_worlds(self) -> list[WorldRecord]:
         with self._conn() as conn:

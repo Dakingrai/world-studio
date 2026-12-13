@@ -92,7 +92,12 @@ def compute_current_state_hash(
     Excludes historical events, undo/redo stacks, prior snapshots, historical unreferenced blobs,
     soft-deleted tombstones, retracted definitions, and audit sequence/wall-clock timestamps.
     """
-    repo = source if isinstance(source, ReadRepository) else ReadRepository(source)
+    outer_repo = source if isinstance(source, ReadRepository) else ReadRepository(source)
+    with outer_repo.snapshot_session() as repo:
+        return _compute_current_state_hash_bound(repo, world_id)
+
+
+def _compute_current_state_hash_bound(repo: ReadRepository, world_id: str) -> str:
 
     world = repo.get_world(world_id)
     clock = repo.get_world_clock(world_id)
@@ -289,7 +294,14 @@ def compute_canonical_world_hash(
     Uses content-addressed blob_sha256 digests directly (zero blob decompression) and the
     running O(1) undo_state.event_chain_sha256 commitment (zero full events table scan).
     """
-    repo = source if isinstance(source, ReadRepository) else ReadRepository(source)
+    outer_repo = source if isinstance(source, ReadRepository) else ReadRepository(source)
+    with outer_repo.snapshot_session() as repo:
+        return _compute_canonical_world_hash_bound(repo, world_id)
+
+
+def _compute_canonical_world_hash_bound(
+    repo: ReadRepository, world_id: str
+) -> CanonicalWorldDigest:
 
     world = repo.get_world(world_id)
     clock = repo.get_world_clock(world_id)

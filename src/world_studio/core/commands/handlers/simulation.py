@@ -17,6 +17,9 @@ from world_studio.schemas_entities.validator import (
 
 
 def _apply_rule_config_payload(ctx: HandlerContext, world_id: str, payload: dict[str, Any]) -> None:
+    if not payload.get("exists", True):
+        _writers.delete_rule_config(ctx.tx, world_id=world_id, rule_id=str(payload["rule_id"]))
+        return
     params = normalize_untyped_rule_parameters(dict(payload["parameters"]))
     _writers.upsert_rule_config(
         ctx.tx,
@@ -41,21 +44,23 @@ def _handle_update_rule_config(ctx: HandlerContext, cmd: UpdateRuleConfigCommand
     else:
         validated_params = normalize_untyped_rule_parameters(cmd.parameters, existing=prev_params)
 
-    fwd = {
+    fwd: dict[str, Any] = {
+        "exists": True,
         "rule_id": cmd.rule_id,
         "rule_version": cmd.rule_version,
         "enabled": cmd.enabled,
         "parameters": validated_params,
     }
-    inv = (
+    inv: dict[str, Any] = (
         {
+            "exists": True,
             "rule_id": existing.rule_id,
             "rule_version": existing.rule_version,
             "enabled": existing.enabled,
             "parameters": dict(existing.parameters),
         }
         if existing is not None
-        else {**fwd, "enabled": False, "parameters": {}}
+        else {"exists": False, "rule_id": cmd.rule_id}
     )
     _apply_rule_config_payload(ctx, cmd.world_id, fwd)
     return HandlerOutput(
