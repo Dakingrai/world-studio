@@ -17,7 +17,7 @@ from world_studio.schemas_entities.models import (
     RuleParameterType,
     SpatialGeometrySpec,
 )
-from world_studio.schemas_entities.semantics import FieldSemantic
+from world_studio.schemas_entities.semantics import FIELD_SEMANTIC_CONTRACTS, FieldSemantic
 from world_studio.schemas_entities.units import to_si, validate_si_range
 
 
@@ -129,9 +129,20 @@ def _validate_typed_value(field: FieldSpec, val: Any) -> None:
     if ft == FieldType.FLOAT:
         if isinstance(val, bool) or not isinstance(val, (int, float)):
             raise ValidationError(f"Field '{field.name}' expects float, got {type(val).__name__}")
+        fval = float(val)
         validate_si_range(
-            float(val), min_value=field.min_value, max_value=field.max_value, field_name=field.name
+            fval, min_value=field.min_value, max_value=field.max_value, field_name=field.name
         )
+        if field.semantics is not None:
+            sc = FIELD_SEMANTIC_CONTRACTS[field.semantics]
+            if sc.min_si_value is not None and fval < sc.min_si_value:
+                raise ValidationError(
+                    f"Field '{field.name}' with semantic '{field.semantics.value}' must be >= {sc.min_si_value}, got {fval}"
+                )
+            if sc.max_si_value is not None and fval > sc.max_si_value:
+                raise ValidationError(
+                    f"Field '{field.name}' with semantic '{field.semantics.value}' must be <= {sc.max_si_value}, got {fval}"
+                )
     elif ft == FieldType.INT:
         if isinstance(val, bool) or not isinstance(val, int):
             raise ValidationError(f"Field '{field.name}' expects int, got {type(val).__name__}")

@@ -24,6 +24,7 @@ from world_studio.core.commands.models import (
     RedoCommand,
     RegisterArchetypeCommand,
     SetDefinitionArchivalCommand,
+    StepClockCommand,
     UndoCommand,
     UnpinInstancePropertyCommand,
     UpdateDefinitionCommand,
@@ -75,6 +76,16 @@ instance_fields:
     field_type: float
     si_unit: m
     semantics: mean_annual_rainfall
+  - name: rain_amp
+    label: Rain Amplitude
+    field_type: float
+    si_unit: "1"
+    semantics: seasonal_rainfall_amplitude
+  - name: wet_peak_d
+    label: Wet Peak Day
+    field_type: float
+    si_unit: day
+    semantics: wet_season_peak_day
   - name: temp_k
     label: Temp
     field_type: float
@@ -252,7 +263,9 @@ def _run_incremental_equivalence_trial(tmp_path: Path, *, seed: int, steps: int)
                 "year_d": 360.0,
                 "tilt_deg": 23.0,
                 "lat_deg": 40.0,
-                "rain_m": 0.70,
+                "rain_m": 0.90,
+                "rain_amp": 0.65,
+                "wet_peak_d": 90.0,
                 "temp_k": 286.15,
                 "amp_dk": 11.0,
                 "lapse_km": 0.0065,
@@ -306,6 +319,7 @@ def _run_incremental_equivalence_trial(tmp_path: Path, *, seed: int, steps: int)
                     "species_def_mut",
                     "plant_mut",
                     "plant_mut",
+                    "step_clock",
                     "undo_or_redo",
                     "gc_cache",
                 ]
@@ -476,22 +490,31 @@ def _run_incremental_equivalence_trial(tmp_path: Path, *, seed: int, steps: int)
                         )
                 elif op == "climate_mut":
                     if rng.random() < 0.15:
-                        # Occasionally set rain_m or lapse_km back to UNKNOWN (None)
+                        # Occasionally set rain_m, rain_amp, or lapse_km back to UNKNOWN (None)
                         prop_patch: dict[str, Any] = {
-                            rng.choice(["rain_m", "lapse_km"]): None
+                            rng.choice(["rain_m", "rain_amp", "lapse_km"]): None
                         }
                     else:
                         prop_patch = {
-                            "rain_m": round(rng.uniform(0.30, 1.40), 3),
-                            "temp_k": round(rng.uniform(279.0, 294.0), 2),
+                            "rain_m": round(rng.uniform(0.30, 1.50), 3),
+                            "rain_amp": round(rng.uniform(0.0, 0.85), 3),
+                            "wet_peak_d": round(rng.uniform(0.0, 350.0), 1),
+                            "temp_k": round(rng.uniform(279.0, 300.0), 2),
                             "lapse_km": round(rng.uniform(0.004, 0.009), 5),
-                            "lat_deg": round(rng.uniform(15.0, 60.0), 1),
+                            "lat_deg": round(rng.uniform(8.0, 60.0), 1),
                         }
                     bus.execute(
                         UpsertSingletonInstanceCommand(
                             world_id=world_id,
                             archetype_id="fuzz_world_fundamentals",
                             properties=prop_patch,
+                        )
+                    )
+                elif op == "step_clock":
+                    bus.execute(
+                        StepClockCommand(
+                            world_id=world_id,
+                            ticks=rng.choice([6, 24, 24 * 30, 24 * 90]),
                         )
                     )
                 elif op == "halo_param_mut":

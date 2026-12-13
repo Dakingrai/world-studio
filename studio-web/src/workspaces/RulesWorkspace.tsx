@@ -370,16 +370,20 @@ export const RulesWorkspace: React.FC<RulesWorkspaceProps> = ({
                           className={`badge ${
                             b.status === "bound"
                               ? "badge-authored"
-                              : b.status === "bound_unknown"
-                                ? "badge-unknown"
-                                : "badge-pinned"
+                              : b.status === "optional_unbound"
+                                ? "badge-derived"
+                                : b.status === "bound_unknown"
+                                  ? "badge-unknown"
+                                  : "badge-pinned"
                           }`}
                         >
                           {b.status === "bound"
                             ? "bound"
-                            : b.status === "bound_unknown"
-                              ? "unknown value"
-                              : "unbound"}
+                            : b.status === "optional_unbound"
+                              ? "optional"
+                              : b.status === "bound_unknown"
+                                ? "unknown value"
+                                : "unbound"}
                         </span>
                       </div>
                       <span className="muted" style={{ fontSize: 10 }}>

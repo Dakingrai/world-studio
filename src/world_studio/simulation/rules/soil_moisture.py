@@ -1,9 +1,10 @@
-"""RulePlugin env.soil_moisture: cross-chunk terrain slope & riparian water seepage."""
+"""RulePlugin env.soil_moisture: wet/dry seasonal rainfall, cross-chunk terrain slope & riparian seepage."""
 
 from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -29,6 +30,7 @@ from world_studio.simulation.plugin import (
     RuleMetadata,
     RulePlugin,
     RuleReadContext,
+    SingletonSemanticBinding,
     UpdateMode,
 )
 from world_studio.simulation.rules._shared import (
@@ -40,6 +42,109 @@ from world_studio.spatial.geometry import distance_grid_to_geometry, distance_po
 from world_studio.spatial.raster import RasterTile
 
 CELL_SIZE_M = 8.0
+
+
+@dataclass(frozen=True)
+class _ResolvedRainfallState:
+    ready: bool
+    missing_reasons: list[str]
+    rain_bind: SingletonSemanticBinding
+    amp_bind: SingletonSemanticBinding
+    peak_bind: SingletonSemanticBinding
+    day_len_bind: SingletonSemanticBinding
+    days_yr_bind: SingletonSemanticBinding
+    seasonality_declared: bool
+    orbital_day: float | None
+    seasonal_multiplier: float
+    effective_rainfall_m: float
+
+
+def _resolve_rainfall_at_clock(ctx: RuleReadContext) -> _ResolvedRainfallState:
+    rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
+    amp_bind = ctx.get_singleton_semantic(FieldSemantic.SEASONAL_RAINFALL_AMPLITUDE)
+    peak_bind = ctx.get_singleton_semantic(FieldSemantic.WET_SEASON_PEAK_DAY)
+    day_len_bind = ctx.get_singleton_semantic(FieldSemantic.DAY_LENGTH)
+    days_yr_bind = ctx.get_singleton_semantic(FieldSemantic.DAYS_PER_YEAR)
+
+    missing: list[str] = []
+    if not rain_bind.is_bound:
+        missing.append("singleton semantic 'mean_annual_rainfall' is unbound")
+    elif not rain_bind.is_known or not isinstance(rain_bind.provenance.value, (int, float)):
+        missing.append("mean_annual_rainfall is unknown")
+
+    seasonality_declared = amp_bind.is_bound
+    orbital_day: float | None = None
+    seasonal_mult = 1.0
+
+    if seasonality_declared:
+        if not amp_bind.is_known or not isinstance(amp_bind.provenance.value, (int, float)):
+            missing.append("seasonal_rainfall_amplitude is unknown")
+        else:
+            amp = float(amp_bind.provenance.value)
+            if (
+                day_len_bind.is_known
+                and isinstance(day_len_bind.provenance.value, (int, float))
+                and days_yr_bind.is_known
+                and isinstance(days_yr_bind.provenance.value, (int, float))
+            ):
+                day_len_s = float(day_len_bind.provenance.value)
+                days_per_year = float(days_yr_bind.provenance.value)
+                if day_len_s > 0.0 and days_per_year > 0.0:
+                    elapsed_s = float(ctx.clock.current_tick) * float(ctx.clock.seconds_per_tick)
+                    total_days = elapsed_s / day_len_s
+                    orbital_day = total_days - math.floor(total_days / days_per_year) * days_per_year
+
+            if amp > 0.0:
+                if not peak_bind.is_bound:
+                    missing.append("singleton semantic 'wet_season_peak_day' is unbound")
+                elif not peak_bind.is_known or not isinstance(
+                    peak_bind.provenance.value, (int, float)
+                ):
+                    missing.append("wet_season_peak_day is unknown")
+                if not day_len_bind.is_bound:
+                    missing.append("singleton semantic 'day_length' is unbound")
+                elif not day_len_bind.is_known:
+                    missing.append("day_length is unknown")
+                if not days_yr_bind.is_bound:
+                    missing.append("singleton semantic 'days_per_year' is unbound")
+                elif not days_yr_bind.is_known:
+                    missing.append("days_per_year is unknown")
+
+                if not missing and orbital_day is not None:
+                    wet_peak = float(peak_bind.provenance.value)  # type: ignore[arg-type]
+                    days_yr = float(days_yr_bind.provenance.value)  # type: ignore[arg-type]
+                    phase_rad = 2.0 * math.pi * (orbital_day - wet_peak) / days_yr
+                    seasonal_mult = max(0.0, 1.0 + amp * math.cos(phase_rad))
+
+    if missing:
+        return _ResolvedRainfallState(
+            ready=False,
+            missing_reasons=missing,
+            rain_bind=rain_bind,
+            amp_bind=amp_bind,
+            peak_bind=peak_bind,
+            day_len_bind=day_len_bind,
+            days_yr_bind=days_yr_bind,
+            seasonality_declared=seasonality_declared,
+            orbital_day=orbital_day,
+            seasonal_multiplier=1.0,
+            effective_rainfall_m=0.0,
+        )
+
+    mean_rain_m = float(rain_bind.provenance.value)  # type: ignore[arg-type]
+    return _ResolvedRainfallState(
+        ready=True,
+        missing_reasons=[],
+        rain_bind=rain_bind,
+        amp_bind=amp_bind,
+        peak_bind=peak_bind,
+        day_len_bind=day_len_bind,
+        days_yr_bind=days_yr_bind,
+        seasonality_declared=seasonality_declared,
+        orbital_day=orbital_day,
+        seasonal_multiplier=seasonal_mult,
+        effective_rainfall_m=mean_rain_m * seasonal_mult,
+    )
 
 
 def _compute_masked_slope_grid(
@@ -114,16 +219,16 @@ def _compact_seepage_kernel(
 
 
 class SoilMoistureRule(RulePlugin):
-    """Derives soil moisture (0..1) from regional rainfall, cross-chunk slope, and water seepage."""
+    """Derives soil moisture (0..1) from seasonal rainfall, cross-chunk slope, and water seepage."""
 
     _META = RuleMetadata(
         rule_id="env.soil_moisture",
-        version="1.0.0",
-        display_name="Soil Moisture (Slope & Water Seepage)",
+        version="1.1.0",
+        display_name="Soil Moisture (Seasonal Rainfall, Slope & Water Seepage)",
         description=(
-            "Derives chunked soil moisture fraction (0..1) from baseline annual rainfall "
-            "(singleton semantic mean_annual_rainfall), cross-chunk terrain slope, and Euclidean "
-            "proximity seepage from instances declaring role surface_water."
+            "Derives chunked soil moisture fraction (0..1) from regional rainfall "
+            "(modulated across wet/dry orbital days when seasonal_rainfall_amplitude is declared), "
+            "cross-chunk terrain slope, and riparian seepage from surface_water instances."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=500.0,
@@ -133,6 +238,36 @@ class SoilMoistureRule(RulePlugin):
                 kind="singleton_semantic",
                 key="mean_annual_rainfall",
                 description="Regional baseline annual rainfall (m)",
+            ),
+            InputRef(
+                kind="singleton_semantic",
+                key="seasonal_rainfall_amplitude",
+                optional=True,
+                description="Optional wet/dry seasonal rainfall amplitude in [0, 1]",
+            ),
+            InputRef(
+                kind="singleton_semantic",
+                key="wet_season_peak_day",
+                optional=True,
+                description="Optional orbital day of peak wet-season rainfall",
+            ),
+            InputRef(
+                kind="singleton_semantic",
+                key="day_length",
+                optional=True,
+                description="World day length (s) for orbital-day rainfall modulation",
+            ),
+            InputRef(
+                kind="singleton_semantic",
+                key="days_per_year",
+                optional=True,
+                description="World orbital year length (day) for seasonal rainfall phase",
+            ),
+            InputRef(
+                kind="world_clock",
+                key="orbital_day",
+                optional=True,
+                description="Current world clock tick for wet/dry seasonal moisture",
             ),
             InputRef(
                 kind="raster_layer",
@@ -176,7 +311,17 @@ class SoilMoistureRule(RulePlugin):
                 display_unit="mm",
                 min_value=0.05,
                 max_value=10.0,
-                description="Annual rainfall corresponding to full baseline rainfall contribution.",
+                description="Annualized rainfall rate corresponding to full baseline rainfall contribution.",
+            ),
+            RuleParameterSpec(
+                name="max_rainfall_saturation_ratio",
+                label="Maximum Rainfall Saturation Ratio",
+                param_type=RuleParameterType.FLOAT,
+                default=1.5,
+                si_unit="1",
+                min_value=0.1,
+                max_value=5.0,
+                description="Upper cap on effective_rainfall / reference_rainfall_m before rainfall_weight scaling.",
             ),
             RuleParameterSpec(
                 name="rainfall_weight",
@@ -244,11 +389,11 @@ class SoilMoistureRule(RulePlugin):
             return RuleEvaluationResult(derived_layers=layer_specs)
 
         n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
-        rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
-        rain_known = rain_bind.is_known and isinstance(rain_bind.provenance.value, (int, float))
+        rain_state = _resolve_rainfall_at_clock(ctx)
 
         halo_m = ctx.effective_halo_meters
         ref_rain = float(ctx.parameters["reference_rainfall_m"])
+        max_sat_ratio = float(ctx.parameters["max_rainfall_saturation_ratio"])
         rain_w = float(ctx.parameters["rainfall_weight"])
         boost = float(ctx.parameters["water_seepage_boost"])
         decay_m = float(ctx.parameters["seepage_decay_m"])
@@ -256,7 +401,7 @@ class SoilMoistureRule(RulePlugin):
 
         results: list[DerivedChunkResult] = []
         for cx, cy in chunks:
-            if not rain_known or ctx.find_raster_layer("elevation") is None:
+            if not rain_state.ready or ctx.find_raster_layer("elevation") is None:
                 results.append(
                     DerivedChunkResult(
                         "soil_moisture",
@@ -270,9 +415,8 @@ class SoilMoistureRule(RulePlugin):
                 )
                 continue
 
-            assert isinstance(rain_bind.provenance.value, (int, float))
-            rain_m = float(rain_bind.provenance.value)
-            rain_term = rain_w * min(1.5, rain_m / max(ref_rain, 1e-6))
+            rain_m = rain_state.effective_rainfall_m
+            rain_term = rain_w * min(max_sat_ratio, rain_m / max(ref_rain, 1e-6))
 
             slope_halo_m = max(CELL_SIZE_M, halo_m)
             elev_pad, h = ctx.get_halo_padded_raster(
@@ -351,7 +495,8 @@ class SoilMoistureRule(RulePlugin):
         cell_x, cell_y = chunk_cell_center(cx, cy, col, row, ctx.chunk_size_m, CELL_SIZE_M)
         n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
 
-        rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
+        rain_state = _resolve_rainfall_at_clock(ctx)
+        rain_bind = rain_state.rain_bind
         elev_state, elev_val, _ = ctx.sample_effective_raster_point("elevation", cell_x, cell_y)
 
         halo_m = ctx.effective_halo_meters
@@ -419,23 +564,41 @@ class SoilMoistureRule(RulePlugin):
                 note=water_note,
             ),
         ]
+        if rain_state.seasonality_declared:
+            inputs.append(
+                ExplainInputTerm(
+                    name="seasonal_rainfall_amplitude",
+                    source=rain_state.amp_bind.source_label,
+                    epistemic_state=rain_state.amp_bind.provenance.epistemic_state,
+                    value=rain_state.amp_bind.provenance.value,
+                    si_unit="1",
+                    note=rain_state.amp_bind.provenance_note,
+                )
+            )
+            if rain_state.peak_bind.is_bound:
+                inputs.append(
+                    ExplainInputTerm(
+                        name="wet_season_peak_day",
+                        source=rain_state.peak_bind.source_label,
+                        epistemic_state=rain_state.peak_bind.provenance.epistemic_state,
+                        value=rain_state.peak_bind.provenance.value,
+                        si_unit="day",
+                        note=rain_state.peak_bind.provenance_note,
+                    )
+                )
 
         eff_state, eff_val, _ = ctx.sample_effective_raster_point("soil_moisture", cell_x, cell_y)
 
         if (
             not ctx.is_chunk_active(cx, cy)
-            or not rain_bind.is_known
-            or not isinstance(rain_bind.provenance.value, (int, float))
+            or not rain_state.ready
             or elev_state == EpistemicState.UNKNOWN
             or elev_val is None
         ):
             missing = []
             if not ctx.is_chunk_active(cx, cy):
                 missing.append(f"chunk ({cx}, {cy}) is uncharted")
-            if not rain_bind.is_bound:
-                missing.append("singleton semantic 'mean_annual_rainfall' is unbound")
-            elif not rain_bind.is_known:
-                missing.append("mean_annual_rainfall is unknown")
+            missing.extend(rain_state.missing_reasons)
             if elev_state == EpistemicState.UNKNOWN:
                 missing.append("elevation is unknown")
             is_pinned = eff_state == EpistemicState.PINNED
@@ -482,12 +645,14 @@ class SoilMoistureRule(RulePlugin):
         slope = float(slope_grid[row, col])
 
         ref_rain = float(ctx.parameters["reference_rainfall_m"])
+        max_sat_ratio = float(ctx.parameters["max_rainfall_saturation_ratio"])
         rain_w = float(ctx.parameters["rainfall_weight"])
         boost = float(ctx.parameters["water_seepage_boost"])
         decay_m = float(ctx.parameters["seepage_decay_m"])
         drain_k = float(ctx.parameters["slope_drainage_factor"])
 
-        rain_term = rain_w * min(1.5, float(rain_bind.provenance.value) / max(ref_rain, 1e-6))
+        eff_rain_m = rain_state.effective_rainfall_m
+        rain_term = rain_w * min(max_sat_ratio, eff_rain_m / max(ref_rain, 1e-6))
         seepage_val = float(
             _compact_seepage_kernel(nearest_dist, halo_m=halo_m, decay_m=decay_m, boost=boost)
         )
@@ -522,28 +687,58 @@ class SoilMoistureRule(RulePlugin):
                 si_unit="m/m",
                 formula="sqrt(dz_dx^2 + dz_dy^2)",
             ),
-            ExplainIntermediateTerm(
-                name="rainfall_baseline_term",
-                label="Rainfall Baseline Contribution",
-                value=round(rain_term, 5),
-                si_unit="1",
-                formula="rainfall_weight * min(1.5, mean_annual_rainfall / reference_rainfall_m)",
-            ),
-            ExplainIntermediateTerm(
-                name="water_seepage_term",
-                label="Riparian Water Seepage Contribution",
-                value=round(seepage_val, 5),
-                si_unit="1",
-                formula="water_seepage_boost * (exp(-d/decay) - exp(-halo/decay)) / (1 - exp(-halo/decay))",
-            ),
-            ExplainIntermediateTerm(
-                name="slope_drainage_penalty",
-                label="Slope Runoff Drainage Penalty",
-                value=round(drainage_penalty, 5),
-                si_unit="1",
-                formula="slope_drainage_factor * (slope / (1 + slope))",
-            ),
         ]
+        if rain_state.seasonality_declared:
+            intermediates.extend(
+                [
+                    ExplainIntermediateTerm(
+                        name="orbital_day_of_year",
+                        label="Current Orbital Day of Year",
+                        value=round(rain_state.orbital_day or 0.0, 4),
+                        si_unit="day",
+                        formula="(current_tick * seconds_per_tick / day_length) mod days_per_year",
+                    ),
+                    ExplainIntermediateTerm(
+                        name="seasonal_rainfall_multiplier",
+                        label="Seasonal Rainfall Multiplier",
+                        value=round(rain_state.seasonal_multiplier, 5),
+                        si_unit="1",
+                        formula="max(0, 1 + seasonal_rainfall_amplitude * cos(2*pi*(day - wet_season_peak_day)/days_per_year))",
+                    ),
+                    ExplainIntermediateTerm(
+                        name="effective_seasonal_rainfall_m",
+                        label="Effective Seasonal Rainfall Rate",
+                        value=round(eff_rain_m, 5),
+                        si_unit="m",
+                        formula="mean_annual_rainfall * seasonal_rainfall_multiplier",
+                    ),
+                ]
+            )
+        intermediates.extend(
+            [
+                ExplainIntermediateTerm(
+                    name="rainfall_baseline_term",
+                    label="Rainfall Baseline Contribution",
+                    value=round(rain_term, 5),
+                    si_unit="1",
+                    formula="rainfall_weight * min(max_rainfall_saturation_ratio, effective_rainfall / reference_rainfall_m)",
+                ),
+                ExplainIntermediateTerm(
+                    name="water_seepage_term",
+                    label="Riparian Water Seepage Contribution",
+                    value=round(seepage_val, 5),
+                    si_unit="1",
+                    formula="water_seepage_boost * (exp(-d/decay) - exp(-halo/decay)) / (1 - exp(-halo/decay))",
+                ),
+                ExplainIntermediateTerm(
+                    name="slope_drainage_penalty",
+                    label="Slope Runoff Drainage Penalty",
+                    value=round(drainage_penalty, 5),
+                    si_unit="1",
+                    formula="slope_drainage_factor * (slope / (1 + slope))",
+                ),
+            ]
+        )
 
         summary = (
             f"Soil moisture at ({cell_x:.1f}, {cell_y:.1f}) m = {final_val:.3f} "

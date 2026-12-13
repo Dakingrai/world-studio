@@ -28,6 +28,8 @@ class FieldSemantic(StrEnum):
 
     # Regional climate singleton fundamentals
     MEAN_ANNUAL_RAINFALL = "mean_annual_rainfall"
+    SEASONAL_RAINFALL_AMPLITUDE = "seasonal_rainfall_amplitude"
+    WET_SEASON_PEAK_DAY = "wet_season_peak_day"
     MEAN_ANNUAL_TEMP = "mean_annual_temp"
     SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"
     LAPSE_RATE = "lapse_rate"
@@ -61,6 +63,8 @@ class FieldSemanticContract:
     allowed_kinds: frozenset[str]
     required_role: ArchetypeRole | None = None
     requires_derived: bool = False
+    min_si_value: float | None = None
+    max_si_value: float | None = None
 
 
 ROLE_CONTRACTS: dict[ArchetypeRole, RoleContract] = {
@@ -125,6 +129,24 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         expected_si_unit="m",
         placement="instance_fields",
         allowed_kinds=frozenset({"singleton"}),
+        min_si_value=0.0,
+    ),
+    FieldSemantic.SEASONAL_RAINFALL_AMPLITUDE: FieldSemanticContract(
+        semantic=FieldSemantic.SEASONAL_RAINFALL_AMPLITUDE,
+        expected_field_type="float",
+        expected_si_unit="1",
+        placement="instance_fields",
+        allowed_kinds=frozenset({"singleton"}),
+        min_si_value=0.0,
+        max_si_value=1.0,
+    ),
+    FieldSemantic.WET_SEASON_PEAK_DAY: FieldSemanticContract(
+        semantic=FieldSemantic.WET_SEASON_PEAK_DAY,
+        expected_field_type="float",
+        expected_si_unit="day",
+        placement="instance_fields",
+        allowed_kinds=frozenset({"singleton"}),
+        min_si_value=0.0,
     ),
     FieldSemantic.MEAN_ANNUAL_TEMP: FieldSemanticContract(
         semantic=FieldSemantic.MEAN_ANNUAL_TEMP,

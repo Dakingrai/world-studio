@@ -45,8 +45,10 @@ class InputRef(BaseModel):
         "raster_layer_prefix",
         "instance_role",
         "definition_role",
+        "world_clock",
     ]
     key: str
+    optional: bool = False
     description: str = ""
 
 
@@ -73,7 +75,7 @@ class InputBindingStatus(BaseModel):
 
     kind: str
     key: str
-    status: Literal["bound", "bound_unknown", "unbound"]
+    status: Literal["bound", "bound_unknown", "optional_unbound", "unbound"]
     matched_sources: list[str] = Field(default_factory=list)
     message: str = ""
 

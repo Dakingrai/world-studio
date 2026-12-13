@@ -227,6 +227,15 @@ def _extract_changes_from_payload_pair(
         changes.append(MutationChange(kind="chunk_activated", key="*", bbox=None))
         return changes
 
+    if command_type in ("StepClock", "ConfigureClock"):
+        if (
+            inv is None
+            or fwd.get("current_tick") != inv.get("current_tick")
+            or fwd.get("seconds_per_tick") != inv.get("seconds_per_tick")
+        ):
+            changes.append(MutationChange(kind="world_clock", key="orbital_day", bbox=None))
+        return changes
+
     return changes
 
 
@@ -267,7 +276,17 @@ def _compute_input_bindings(plugin: RulePlugin, ctx: RuleReadContext) -> list[In
     layers = {ly.layer_id: ly for ly in ctx.repo.list_raster_layers(ctx.world_id)}
 
     for in_ref in plugin.metadata.inputs:
-        if in_ref.kind == "singleton_semantic":
+        if in_ref.kind == "world_clock":
+            bindings.append(
+                InputBindingStatus(
+                    kind=in_ref.kind,
+                    key=in_ref.key,
+                    status="bound",
+                    matched_sources=["world_clock"],
+                    message=f"Bound to world_clock ({in_ref.key})",
+                )
+            )
+        elif in_ref.kind == "singleton_semantic":
             sem = FieldSemantic(in_ref.key)
             sb = ctx.get_singleton_semantic(sem)
             if not sb.is_bound:
@@ -275,9 +294,13 @@ def _compute_input_bindings(plugin: RulePlugin, ctx: RuleReadContext) -> list[In
                     InputBindingStatus(
                         kind=in_ref.kind,
                         key=in_ref.key,
-                        status="unbound",
+                        status="optional_unbound" if in_ref.optional else "unbound",
                         matched_sources=[],
-                        message=f"No registered singleton archetype declares semantics '{in_ref.key}'",
+                        message=(
+                            f"Optional semantic '{in_ref.key}' not declared; unmodulated baseline active"
+                            if in_ref.optional
+                            else f"No registered singleton archetype declares semantics '{in_ref.key}'"
+                        ),
                     )
                 )
             elif not sb.is_known:

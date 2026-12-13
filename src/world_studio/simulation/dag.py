@@ -23,6 +23,7 @@ MutationKind = Literal[
     "definition_role",
     "rule_config",
     "chunk_activated",
+    "world_clock",
 ]
 
 
@@ -74,8 +75,10 @@ def _change_matches_rule_input(change: MutationChange, plugin: RulePlugin) -> bo
         elif change.kind == "singleton_semantic":
             if in_ref.kind == "singleton_semantic" and in_ref.key == change.key:
                 return True
-        elif change.kind == "definition_role" and (
-            in_ref.kind == "definition_role" and in_ref.key == change.key
+        elif (
+            change.kind in ("definition_role", "world_clock")
+            and in_ref.kind == change.kind
+            and in_ref.key == change.key
         ):
             return True
     return False

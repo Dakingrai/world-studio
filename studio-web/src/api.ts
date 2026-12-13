@@ -263,7 +263,7 @@ export interface RuleParameterSpec {
 export interface InputBindingStatus {
   kind: string;
   key: string;
-  status: "bound" | "bound_unknown" | "unbound";
+  status: "bound" | "bound_unknown" | "optional_unbound" | "unbound";
   matched_sources: string[];
   message: string;
 }

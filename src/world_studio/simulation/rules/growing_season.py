@@ -1,4 +1,4 @@
-"""RulePlugin env.growing_season: astronomical calendar, latitude, seasonal cycle & elevation lapse."""
+"""RulePlugin env.growing_season: joint hydrothermal growing season (thermal frost + wet/dry rainfall)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ import numpy as np
 from world_studio.core.types import EpistemicState
 from world_studio.schemas_entities.models import RuleParameterSpec, RuleParameterType
 from world_studio.schemas_entities.semantics import FieldSemantic
+from world_studio.schemas_entities.units import from_si
 from world_studio.simulation.plugin import (
     DerivedChunkResult,
     DerivedLayerSpec,
@@ -48,13 +49,17 @@ def _build_orbital_offset_curve(
     *,
     days_per_year: float,
 ) -> np.ndarray:
-    """Build normalized orbital temperature offset samples in [-1, +1] weighted by season durations."""
+    """Build (temp_offsets, normalized_weights, orbital_days) arrays of shape (3, K)."""
     samples: list[float] = []
     weights: list[float] = []
+    sample_days: list[float] = []
     n_seasons = len(seasons)
     factors = [_season_temp_factor(s) for s in seasons]
+    cursor = 0.0
     for idx, s in enumerate(seasons):
         dur = max(0.0, float(s.get("duration_days", 0.0)))
+        start_d = float(s.get("start_day_of_year", cursor))
+        cursor = start_d + dur
         if dur <= 0.0:
             continue
         prev_f = factors[(idx - 1) % n_seasons]
@@ -71,25 +76,33 @@ def _build_orbital_offset_curve(
             )
             samples.append(val)
             weights.append(dur / (_SEASON_SAMPLES * days_per_year))
+            sample_days.append(start_d + float(u) * dur)
 
     w_arr = np.asarray(weights, dtype=np.float64)
     w_sum = float(w_arr.sum())
     if w_sum > 0.0:
         w_arr /= w_sum
-    return np.stack([np.asarray(samples, dtype=np.float64), w_arr], axis=0)
+    return np.stack(
+        [
+            np.asarray(samples, dtype=np.float64),
+            w_arr,
+            np.asarray(sample_days, dtype=np.float64),
+        ],
+        axis=0,
+    )
 
 
 class GrowingSeasonRule(RulePlugin):
-    """Derives frost-free growing-season length (day) from sky/calendar, climate, and elevation."""
+    """Derives hydrothermal growing-season length (day) from calendar, climate seasonality, and elevation."""
 
     _META = RuleMetadata(
         rule_id="env.growing_season",
-        version="1.0.0",
-        display_name="Growing Season Length",
+        version="1.1.0",
+        display_name="Growing Season Length (Joint Hydrothermal)",
         description=(
-            "Derives frost-free growing-season days per world year from explicit singleton "
-            "semantics (days_per_year, seasons, reference_latitude, mean_annual_temp, "
-            "seasonal_temp_amplitude, lapse_rate) and cell elevation—with zero silent defaults."
+            "Derives annual growing-season days per world year satisfying both thermal "
+            "(T_day >= frost_threshold_k) and, when seasonal_rainfall_amplitude is declared, "
+            "seasonal rainfall (R_day >= min_growth_rainfall_m) thresholds—with zero silent defaults."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=0.0,
@@ -100,6 +113,9 @@ class GrowingSeasonRule(RulePlugin):
             InputRef(kind="singleton_semantic", key="mean_annual_temp"),
             InputRef(kind="singleton_semantic", key="seasonal_temp_amplitude"),
             InputRef(kind="singleton_semantic", key="lapse_rate"),
+            InputRef(kind="singleton_semantic", key="mean_annual_rainfall", optional=True),
+            InputRef(kind="singleton_semantic", key="seasonal_rainfall_amplitude", optional=True),
+            InputRef(kind="singleton_semantic", key="wet_season_peak_day", optional=True),
             InputRef(kind="raster_layer", key="elevation"),
         ],
         outputs=[
@@ -123,6 +139,17 @@ class GrowingSeasonRule(RulePlugin):
                 min_value=250.0,
                 max_value=310.0,
                 description="Daily mean temperature threshold required for active plant growth (default 5 °C / 278.15 K).",
+            ),
+            RuleParameterSpec(
+                name="min_growth_rainfall_m",
+                label="Minimum Growth Seasonal Rainfall Rate",
+                param_type=RuleParameterType.FLOAT,
+                default=0.50,
+                si_unit="m",
+                display_unit="mm",
+                min_value=0.0,
+                max_value=10.0,
+                description="Annualized seasonal rainfall rate threshold required for rain-fed growth when rainfall seasonality is declared.",
             ),
         ],
     )
@@ -156,8 +183,11 @@ class GrowingSeasonRule(RulePlugin):
         temp = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
         amp = ctx.get_singleton_semantic(FieldSemantic.SEASONAL_TEMP_AMPLITUDE)
         lapse = ctx.get_singleton_semantic(FieldSemantic.LAPSE_RATE)
+        rain = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
+        rain_amp = ctx.get_singleton_semantic(FieldSemantic.SEASONAL_RAINFALL_AMPLITUDE)
+        wet_peak = ctx.get_singleton_semantic(FieldSemantic.WET_SEASON_PEAK_DAY)
 
-        ready = (
+        thermal_ready = (
             days.is_known
             and isinstance(days.provenance.value, (int, float))
             and lat.is_known
@@ -172,15 +202,68 @@ class GrowingSeasonRule(RulePlugin):
             and lapse.is_known
             and isinstance(lapse.provenance.value, (int, float))
         )
+
+        hygric_declared = rain_amp.is_bound
+        hygric_ready = True
+        hygric_missing: list[str] = []
+        if hygric_declared:
+            if not rain_amp.is_known or not isinstance(rain_amp.provenance.value, (int, float)):
+                hygric_ready = False
+                hygric_missing.append("'seasonal_rainfall_amplitude' is unknown")
+            if not rain.is_bound:
+                hygric_ready = False
+                hygric_missing.append("singleton semantic 'mean_annual_rainfall' is unbound")
+            elif not rain.is_known or not isinstance(rain.provenance.value, (int, float)):
+                hygric_ready = False
+                hygric_missing.append("'mean_annual_rainfall' is unknown")
+            if (
+                rain_amp.is_known
+                and isinstance(rain_amp.provenance.value, (int, float))
+                and float(rain_amp.provenance.value) > 0.0
+            ):
+                if not wet_peak.is_bound:
+                    hygric_ready = False
+                    hygric_missing.append("singleton semantic 'wet_season_peak_day' is unbound")
+                elif not wet_peak.is_known or not isinstance(
+                    wet_peak.provenance.value, (int, float)
+                ):
+                    hygric_ready = False
+                    hygric_missing.append("'wet_season_peak_day' is unknown")
+
         return {
-            "ready": ready,
+            "ready": thermal_ready and hygric_ready,
+            "hygric_declared": hygric_declared,
+            "hygric_missing": hygric_missing,
             "days": days,
             "lat": lat,
             "seasons": seasons,
             "temp": temp,
             "amp": amp,
             "lapse": lapse,
+            "rain": rain,
+            "rain_amp": rain_amp,
+            "wet_peak": wet_peak,
         }
+
+    def _compute_moisture_mask(
+        self,
+        f: dict[str, Any],
+        sample_days: np.ndarray,
+        days_per_year: float,
+        min_rain_m: float,
+    ) -> np.ndarray:
+        if not f["hygric_declared"]:
+            return np.ones_like(sample_days, dtype=np.bool_)
+        mean_rain_m = float(f["rain"].provenance.value)
+        rain_amp_val = float(f["rain_amp"].provenance.value)
+        if rain_amp_val > 0.0:
+            wet_peak_day = float(f["wet_peak"].provenance.value)
+            phases = 2.0 * math.pi * (sample_days - wet_peak_day) / days_per_year
+            mult = np.maximum(0.0, 1.0 + rain_amp_val * np.cos(phases))
+        else:
+            mult = np.ones_like(sample_days, dtype=np.float64)
+        eff_rain = mean_rain_m * mult
+        return np.asarray(eff_rain >= min_rain_m, dtype=np.bool_)
 
     def evaluate(
         self,
@@ -219,13 +302,16 @@ class GrowingSeasonRule(RulePlugin):
         amp_k = float(f["amp"].provenance.value)
         lapse_k_per_m = float(f["lapse"].provenance.value)
         frost_k = float(ctx.parameters["frost_threshold_k"])
+        min_rain_m = float(ctx.parameters["min_growth_rainfall_m"])
         seasons_list: list[dict[str, Any]] = f["seasons"].provenance.value
 
-        lat_factor = 0.5 + 0.5 * math.sin(math.radians(min(90.0, abs(lat_deg))))
+        lat_factor = 0.5 + 0.5 * abs(math.sin(math.radians(lat_deg)))
         eff_amp_k = amp_k * lat_factor
         curve = _build_orbital_offset_curve(seasons_list, days_per_year=days_per_year)
         offsets = curve[0]
         weights = curve[1]
+        sample_days = curve[2]
+        moisture_ok = self._compute_moisture_mask(f, sample_days, days_per_year, min_rain_m)
 
         results: list[DerivedChunkResult] = []
         for cx, cy in chunks:
@@ -238,8 +324,9 @@ class GrowingSeasonRule(RulePlugin):
                 z = elev_tile.values[valid].astype(np.float64)
                 local_mean_k = base_temp_k - lapse_k_per_m * z
                 daily_temps = local_mean_k[:, None] + eff_amp_k * offsets[None, :]
-                warm_frac = (daily_temps >= frost_k).astype(np.float64) @ weights
-                out_vals[valid] = np.clip(warm_frac * days_per_year, 0.0, days_per_year).astype(
+                favorable = (daily_temps >= frost_k) & moisture_ok[None, :]
+                grow_frac = favorable.astype(np.float64) @ weights
+                out_vals[valid] = np.clip(grow_frac * days_per_year, 0.0, days_per_year).astype(
                     np.float32
                 )
             results.append(
@@ -302,6 +389,11 @@ class GrowingSeasonRule(RulePlugin):
                 si_unit="m",
             ),
         ]
+        if f["hygric_declared"]:
+            inputs.append(_sem_term(f["rain"], "m"))
+            inputs.append(_sem_term(f["rain_amp"], "1"))
+            if f["wet_peak"].is_bound:
+                inputs.append(_sem_term(f["wet_peak"], "day"))
 
         is_pinned = eff_state == EpistemicState.PINNED
         if (
@@ -319,6 +411,7 @@ class GrowingSeasonRule(RulePlugin):
                     missing.append(f"singleton semantic '{b.semantic.value}' is unbound")
                 elif not b.is_known:
                     missing.append(f"'{b.semantic.value}' is unknown")
+            missing.extend(f["hygric_missing"])
             if elev_state == EpistemicState.UNKNOWN:
                 missing.append("elevation is unknown")
 
@@ -352,16 +445,24 @@ class GrowingSeasonRule(RulePlugin):
         amp_k = float(f["amp"].provenance.value)
         lapse_k_per_m = float(f["lapse"].provenance.value)
         frost_k = float(ctx.parameters["frost_threshold_k"])
+        min_rain_m = float(ctx.parameters["min_growth_rainfall_m"])
 
-        lat_factor = 0.5 + 0.5 * math.sin(math.radians(min(90.0, abs(lat_deg))))
+        lat_factor = 0.5 + 0.5 * abs(math.sin(math.radians(lat_deg)))
         eff_amp_k = amp_k * lat_factor
         local_mean_k = base_temp_k - lapse_k_per_m * float(elev_val)
 
         seasons_list: list[dict[str, Any]] = seasons_bind.provenance.value  # type: ignore[assignment]
         curve = _build_orbital_offset_curve(seasons_list, days_per_year=days_per_year)
         daily_temps = local_mean_k + eff_amp_k * curve[0]
-        frost_free_frac = float(np.sum((daily_temps >= frost_k).astype(np.float64) * curve[1]))
-        sim_days = float(np.float32(min(max(frost_free_frac * days_per_year, 0.0), days_per_year)))
+        weights = curve[1]
+        sample_days = curve[2]
+        thermal_ok = daily_temps >= frost_k
+        moisture_ok = self._compute_moisture_mask(f, sample_days, days_per_year, min_rain_m)
+
+        frost_free_frac = float(np.sum(thermal_ok.astype(np.float64) * weights))
+        moisture_frac = float(np.sum(moisture_ok.astype(np.float64) * weights))
+        joint_frac = float(np.sum((thermal_ok & moisture_ok).astype(np.float64) * weights))
+        sim_days = float(np.float32(min(max(joint_frac * days_per_year, 0.0), days_per_year)))
 
         final_state = EpistemicState.PINNED if is_pinned else EpistemicState.DERIVED
         final_val = eff_val if is_pinned else sim_days
@@ -379,7 +480,7 @@ class GrowingSeasonRule(RulePlugin):
                 label="Latitude-Scaled Seasonal Amplitude",
                 value=round(eff_amp_k, 4),
                 si_unit="dK",
-                formula="seasonal_temp_amplitude * (0.5 + 0.5 * sin(|reference_latitude|))",
+                formula="seasonal_temp_amplitude * (0.5 + 0.5 * |sin(reference_latitude)|)",
             ),
             ExplainIntermediateTerm(
                 name="warmest_day_temp_k",
@@ -400,11 +501,27 @@ class GrowingSeasonRule(RulePlugin):
                 si_unit="1",
                 formula="fraction of orbital year with T_day >= frost_threshold_k",
             ),
+            ExplainIntermediateTerm(
+                name="moisture_favorable_fraction",
+                label="Wet-Season Moisture-Favorable Fraction",
+                value=round(moisture_frac, 4),
+                si_unit="1",
+                formula="fraction of orbital year with R_eff(day) >= min_growth_rainfall_m",
+            ),
+            ExplainIntermediateTerm(
+                name="joint_growing_fraction",
+                label="Joint Hydrothermal Growing Fraction",
+                value=round(joint_frac, 4),
+                si_unit="1",
+                formula="fraction of orbital year satisfying both thermal and seasonal rainfall thresholds",
+            ),
         ]
 
+        local_mean_c = from_si(local_mean_k, "K", "C")
         summary = (
             f"Growing season at ({cell_x:.1f}, {cell_y:.1f}) m = {final_val:.1f} / {days_per_year:.1f} days "
-            f"(local mean {local_mean_k - 273.15:.1f} °C, frost-free fraction {frost_free_frac * 100.0:.1f}%"
+            f"(local mean {local_mean_c:.1f} °C, frost-free {frost_free_frac * 100.0:.1f}%, "
+            f"moisture-favorable {moisture_frac * 100.0:.1f}%"
             + (f"; pinned override over simulated {sim_days:.1f} d)." if is_pinned else ").")
         )
         return ExplainTrace(
