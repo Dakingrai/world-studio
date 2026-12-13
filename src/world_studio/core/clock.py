@@ -153,19 +153,29 @@ def derive_seasons_from_astronomy(
 
 def resolve_calendar_readout(
     clock: WorldClockState,
-    calendar_properties: dict[str, ProvenanceValue] | None,
+    calendar_properties: dict[str, ProvenanceValue] | None = None,
+    *,
+    day_length_pv: ProvenanceValue | None = None,
+    days_per_year_pv: ProvenanceValue | None = None,
+    seasons_pv: ProvenanceValue | None = None,
 ) -> CalendarReadout:
-    """Resolve current_tick into world calendar time using the calendar singleton's properties."""
+    """Resolve current_tick into world calendar time using resolved singleton semantic values."""
     elapsed_s = float(clock.current_tick) * float(clock.seconds_per_tick)
-    if not calendar_properties:
-        return CalendarReadout(
-            current_tick=clock.current_tick,
-            elapsed_seconds=elapsed_s,
-            epistemic_state=EpistemicState.UNKNOWN,
-        )
-
-    day_len_pv = calendar_properties.get("day_length_seconds")
-    year_days_pv = calendar_properties.get("days_per_year")
+    day_len_pv = (
+        day_length_pv
+        if day_length_pv is not None
+        else (calendar_properties.get("day_length_seconds") if calendar_properties else None)
+    )
+    year_days_pv = (
+        days_per_year_pv
+        if days_per_year_pv is not None
+        else (calendar_properties.get("days_per_year") if calendar_properties else None)
+    )
+    resolved_seasons_pv = (
+        seasons_pv
+        if seasons_pv is not None
+        else (calendar_properties.get("seasons") if calendar_properties else None)
+    )
     if (
         day_len_pv is None
         or year_days_pv is None
@@ -198,13 +208,12 @@ def resolve_calendar_readout(
 
     active_season_id: str | None = None
     active_season_name: str | None = None
-    seasons_pv = calendar_properties.get("seasons")
     if (
-        seasons_pv is not None
-        and seasons_pv.epistemic_state != EpistemicState.UNKNOWN
-        and isinstance(seasons_pv.value, list)
+        resolved_seasons_pv is not None
+        and resolved_seasons_pv.epistemic_state != EpistemicState.UNKNOWN
+        and isinstance(resolved_seasons_pv.value, list)
     ):
-        for entry in seasons_pv.value:
+        for entry in resolved_seasons_pv.value:
             if isinstance(entry, dict):
                 start = float(entry.get("start_day_of_year", 0.0))
                 dur = float(entry.get("duration_days", 0.0))

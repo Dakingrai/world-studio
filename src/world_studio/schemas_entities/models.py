@@ -17,6 +17,12 @@ from pydantic import (
 )
 
 from world_studio.core.types import GeometryType, PlanarGeometry, ProvenanceValue
+from world_studio.schemas_entities.semantics import (
+    FIELD_SEMANTIC_CONTRACTS,
+    ROLE_CONTRACTS,
+    ArchetypeRole,
+    FieldSemantic,
+)
 from world_studio.schemas_entities.units import is_canonical_si_unit, is_compatible_unit
 
 
@@ -49,6 +55,7 @@ class FieldSpec(BaseModel):
     min_value: float | None = None
     max_value: float | None = None
     enum_values: list[str] | None = None
+    semantics: FieldSemantic | None = None
     derived_by_rule: str | None = None
     required: bool = False
     description: str = ""
@@ -76,6 +83,22 @@ class FieldSpec(BaseModel):
             )
         if self.field_type == FieldType.ENUM and not self.enum_values:
             raise ValueError(f"Enum field '{self.name}' must provide non-empty enum_values")
+        if self.semantics is not None:
+            contract = FIELD_SEMANTIC_CONTRACTS[self.semantics]
+            if self.field_type.value != contract.expected_field_type:
+                raise ValueError(
+                    f"Field '{self.name}' with semantics='{self.semantics.value}' must have "
+                    f"field_type='{contract.expected_field_type}', got '{self.field_type.value}'"
+                )
+            if self.si_unit != contract.expected_si_unit:
+                raise ValueError(
+                    f"Field '{self.name}' with semantics='{self.semantics.value}' must have "
+                    f"si_unit={contract.expected_si_unit!r}, got {self.si_unit!r}"
+                )
+            if contract.requires_derived and not self.derived_by_rule:
+                raise ValueError(
+                    f"Field '{self.name}' with semantics='{self.semantics.value}' must declare derived_by_rule"
+                )
         return self
 
 
@@ -99,6 +122,7 @@ class ArchetypeSpec(BaseModel):
     kind: ArchetypeKind
     display_name: str
     description: str = ""
+    roles: list[ArchetypeRole] = Field(default_factory=list)
     definition_fields: list[FieldSpec] = Field(default_factory=list)
     instance_fields: list[FieldSpec] = Field(default_factory=list)
     allowed_relationships: list[str] = Field(default_factory=list)
@@ -130,6 +154,90 @@ class ArchetypeSpec(BaseModel):
             raise ValueError(
                 f"Singleton archetype '{self.archetype_id}' cannot declare spatial geometry"
             )
+
+        if len(self.roles) != len(set(self.roles)):
+            raise ValueError(f"Duplicate roles in archetype '{self.archetype_id}'")
+
+        def_sems = [f.semantics for f in self.definition_fields if f.semantics is not None]
+        inst_sems = [f.semantics for f in self.instance_fields if f.semantics is not None]
+        if len(def_sems) != len(set(def_sems)):
+            raise ValueError(
+                f"Duplicate field semantics in definition_fields of '{self.archetype_id}'"
+            )
+        if len(inst_sems) != len(set(inst_sems)):
+            raise ValueError(
+                f"Duplicate field semantics in instance_fields of '{self.archetype_id}'"
+            )
+        if (
+            FieldSemantic.HABITAT_GROWING_DAYS_RANGE in def_sems
+            and FieldSemantic.HABITAT_GROWING_DAYS_MIN in def_sems
+        ):
+            raise ValueError(
+                f"Archetype '{self.archetype_id}' cannot declare both habitat_growing_days_range and habitat_growing_days_min"
+            )
+
+        role_set = set(self.roles)
+        for role in self.roles:
+            rc = ROLE_CONTRACTS[role]
+            if self.kind.value not in rc.allowed_kinds:
+                raise ValueError(
+                    f"Role '{role.value}' is not allowed on archetype kind '{self.kind.value}'"
+                )
+            if rc.requires_geometry and not self.geometry.allowed_geometry_types:
+                raise ValueError(
+                    f"Archetype '{self.archetype_id}' with role '{role.value}' must allow planar geometry"
+                )
+            if rc.required_any_definition_semantics and not (
+                set(def_sems) & rc.required_any_definition_semantics
+            ):
+                req_names = sorted(s.value for s in rc.required_any_definition_semantics)
+                raise ValueError(
+                    f"Archetype '{self.archetype_id}' with role '{role.value}' must declare at least "
+                    f"one definition_fields semantic in {req_names}"
+                )
+
+        for placement_name, field_list in (
+            ("definition_fields", self.definition_fields),
+            ("instance_fields", self.instance_fields),
+        ):
+            for f in field_list:
+                if f.semantics is not None:
+                    sc = FIELD_SEMANTIC_CONTRACTS[f.semantics]
+                    if sc.placement != placement_name:
+                        raise ValueError(
+                            f"Field '{f.name}' semantics='{f.semantics.value}' must be placed in "
+                            f"'{sc.placement}', not '{placement_name}'"
+                        )
+                    if self.kind.value not in sc.allowed_kinds:
+                        raise ValueError(
+                            f"Field '{f.name}' semantics='{f.semantics.value}' is not valid on "
+                            f"archetype kind '{self.kind.value}'"
+                        )
+                    if sc.required_role is not None and sc.required_role not in role_set:
+                        raise ValueError(
+                            f"Field '{f.name}' semantics='{f.semantics.value}' requires archetype "
+                            f"role '{sc.required_role.value}' in roles"
+                        )
+                if f.derived_by_rule == "astro.seasonal_cycle":
+                    if (
+                        self.kind != ArchetypeKind.SINGLETON
+                        or f.semantics != FieldSemantic.SEASONS
+                    ):
+                        raise ValueError(
+                            f"Field '{f.name}' derived_by_rule='astro.seasonal_cycle' must be on a "
+                            f"singleton archetype with semantics='seasons'"
+                        )
+                    required_astro = {
+                        FieldSemantic.DAYS_PER_YEAR,
+                        FieldSemantic.AXIAL_TILT,
+                        FieldSemantic.REFERENCE_LATITUDE,
+                    }
+                    missing_astro = sorted(s.value for s in (required_astro - set(inst_sems)))
+                    if missing_astro:
+                        raise ValueError(
+                            f"Singleton '{self.archetype_id}' deriving seasons via astro.seasonal_cycle "
+                            f"must also declare semantics: {missing_astro}"
+                        )
         return self
 
 

@@ -29,6 +29,7 @@ from world_studio.schemas_entities.models import (
     UndoStateRecord,
     WorldRecord,
 )
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.spatial.coords import BBox, world_to_chunk, world_to_chunk_cell
 from world_studio.spatial.geometry import distance_point_to_geometry
 from world_studio.spatial.raster import RasterTile, decode_wsr1, decompress_wsr1, encode_wsr1
@@ -225,17 +226,33 @@ class ReadRepository:
         self, world_id: str, *, calendar_archetype_id: str | None = None
     ) -> CalendarReadout:
         clock = self.get_world_clock(world_id)
-        singleton: InstanceRecord | None = None
-        if calendar_archetype_id is not None:
-            singleton = self.find_singleton_instance(world_id, calendar_archetype_id)
-        else:
-            # Find any active singleton carrying day_length_seconds & days_per_year
-            for inst in self.list_instances(world_id, only_singletons=True):
-                if "day_length_seconds" in inst.properties and "days_per_year" in inst.properties:
-                    singleton = inst
-                    break
+        singletons = (
+            [s for s in [self.find_singleton_instance(world_id, calendar_archetype_id)] if s]
+            if calendar_archetype_id is not None
+            else self.list_instances(world_id, only_singletons=True)
+        )
+        day_len_pv: ProvenanceValue | None = None
+        days_per_year_pv: ProvenanceValue | None = None
+        seasons_pv: ProvenanceValue | None = None
+
+        for inst in sorted(singletons, key=lambda s: s.archetype_id):
+            try:
+                arch = self.get_archetype(world_id, inst.archetype_id, inst.archetype_version)
+            except NotFoundError:
+                continue
+            for f in arch.spec.instance_fields:
+                if f.semantics == FieldSemantic.DAY_LENGTH and day_len_pv is None:
+                    day_len_pv = inst.properties.get(f.name)
+                elif f.semantics == FieldSemantic.DAYS_PER_YEAR and days_per_year_pv is None:
+                    days_per_year_pv = inst.properties.get(f.name)
+                elif f.semantics == FieldSemantic.SEASONS and seasons_pv is None:
+                    seasons_pv = inst.properties.get(f.name)
+
         return resolve_calendar_readout(
-            clock, singleton.properties if singleton is not None else None
+            clock,
+            day_length_pv=day_len_pv,
+            days_per_year_pv=days_per_year_pv,
+            seasons_pv=seasons_pv,
         )
 
     # --- Archetypes ---

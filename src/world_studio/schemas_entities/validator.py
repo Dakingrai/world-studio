@@ -17,6 +17,7 @@ from world_studio.schemas_entities.models import (
     RuleParameterType,
     SpatialGeometrySpec,
 )
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.schemas_entities.units import to_si, validate_si_range
 
 
@@ -230,13 +231,22 @@ def reconcile_singleton_astronomy_seasons(
     fields: list[FieldSpec],
     props: dict[str, ProvenanceValue],
 ) -> dict[str, ProvenanceValue]:
-    """Maintain single-authority astronomical season derivation and contiguity invariants."""
-    season_fields = [f for f in fields if f.field_type == FieldType.SEASON_LIST]
+    """Maintain single-authority astronomical season derivation and contiguity invariants via FieldSemantic."""
+    season_fields = [
+        f
+        for f in fields
+        if f.semantics == FieldSemantic.SEASONS or f.field_type == FieldType.SEASON_LIST
+    ]
     if not season_fields:
         return props
 
+    sem_to_name = {f.semantics: f.name for f in fields if f.semantics is not None}
+    days_field_name = sem_to_name.get(FieldSemantic.DAYS_PER_YEAR)
+    tilt_field_name = sem_to_name.get(FieldSemantic.AXIAL_TILT)
+    lat_field_name = sem_to_name.get(FieldSemantic.REFERENCE_LATITUDE)
+
     updated = dict(props)
-    days_pv = updated.get("days_per_year")
+    days_pv = updated.get(days_field_name) if days_field_name is not None else None
     days_known = (
         days_pv is not None
         and days_pv.epistemic_state != EpistemicState.UNKNOWN
@@ -247,8 +257,8 @@ def reconcile_singleton_astronomy_seasons(
     for sf in season_fields:
         cur = updated[sf.name]
         if sf.derived_by_rule == "astro.seasonal_cycle":
-            tilt_pv = updated.get("axial_tilt_deg")
-            lat_pv = updated.get("reference_latitude_deg")
+            tilt_pv = updated.get(tilt_field_name) if tilt_field_name is not None else None
+            lat_pv = updated.get(lat_field_name) if lat_field_name is not None else None
             inputs_ready = (
                 days_val is not None
                 and tilt_pv is not None
