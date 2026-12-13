@@ -400,6 +400,10 @@ BEGIN
     SELECT RAISE(ABORT, 'events cannot be deleted');
 END;
 
+CREATE INDEX idx_events_stateful_sim
+    ON events(world_id, actor_kind, simulation_mode, seq)
+    WHERE actor_kind = 'simulation' AND simulation_mode = 'stateful_tick';
+
 CREATE TABLE undo_state (
     world_id           TEXT PRIMARY KEY REFERENCES worlds(world_id),
     undo_stack_json    TEXT NOT NULL DEFAULT '[]',

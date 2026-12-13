@@ -204,6 +204,40 @@ def test_adr_001_known_limitation_refuses_undo_after_stateful_simulation_conflic
         bus.execute(UndoCommand(world_id=world_id))
 
 
+def test_undo_conflict_query_uses_partial_index_without_loading_full_history(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from world_studio.core.commands.models import StepClockCommand
+
+    bus, repo, world_id = _setup(tmp_path)
+    bus.execute(StepClockCommand(world_id=world_id, ticks=3))
+
+    # Verify SQLite query plan uses idx_events_stateful_sim partial index
+    with bus.db.read_connection() as conn:
+        plan_rows = conn.execute(
+            """
+            EXPLAIN QUERY PLAN
+            SELECT * FROM events
+            WHERE world_id = ?
+              AND seq > ?
+              AND actor_kind = 'simulation'
+              AND simulation_mode = 'stateful_tick'
+            ORDER BY seq
+            """,
+            (world_id, 1),
+        ).fetchall()
+        plan_text = " ".join(str(r["detail"]) for r in plan_rows)
+        assert "idx_events_stateful_sim" in plan_text
+
+    # Forbid full list_events() scan during UndoCommand
+    def _forbid_full_list_events(*_args: object, **_kwargs: object) -> None:
+        raise AssertionError("UndoCommand must not call list_events() over full history")
+
+    monkeypatch.setattr(ReadRepository, "list_events", _forbid_full_list_events)
+    bus.execute(UndoCommand(world_id=world_id))
+    assert repo.get_world_clock(world_id).current_tick == 0
+
+
 def test_snapshots_undoable_restore_and_world_branching(tmp_path: Path) -> None:
     bus, repo, world_id = _setup(tmp_path)
 

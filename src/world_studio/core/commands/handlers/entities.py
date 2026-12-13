@@ -22,7 +22,7 @@ from world_studio.core.commands.models import (
     UpdateInstanceCommand,
     UpsertSingletonInstanceCommand,
 )
-from world_studio.core.errors import ConflictError, ValidationError
+from world_studio.core.errors import ConflictError, NotFoundError, ValidationError
 from world_studio.core.types import EpistemicState, PlanarGeometry, ProvenanceValue, new_id
 from world_studio.schemas_entities.migration import validate_same_schema_instance_migration
 from world_studio.schemas_entities.models import ArchetypeKind, InstanceRecord, RelationshipRecord
@@ -404,9 +404,8 @@ def _handle_create_instance(ctx: HandlerContext, cmd: CreateInstanceCommand) -> 
     try:
         ctx.repo.get_instance(cmd.world_id, instance_id, include_deleted=True)
         raise ConflictError(f"Instance '{instance_id}' already exists")
-    except Exception as exc:
-        if isinstance(exc, ConflictError):
-            raise
+    except NotFoundError:
+        pass
 
     fwd = {
         "instance_id": instance_id,

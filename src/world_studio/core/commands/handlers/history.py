@@ -230,18 +230,15 @@ def register_history_handlers(bus: CommandBus) -> None:
         # ADR-001 §5 Known Limitation: refuse undo when subsequent stateful simulation events
         # touched overlapping targets, and direct the author to RestoreSnapshot instead.
         target_set = set(target_ev.affected_targets)
-        for later_ev in ctx.repo.list_events(cmd.world_id):
-            if later_ev.seq <= target_seq:
-                continue
-            if later_ev.actor_kind == "simulation" and later_ev.simulation_mode == "stateful_tick":
-                later_targets = set(later_ev.affected_targets)
-                overlap = target_set & later_targets
-                if "*" in later_targets or "*" in target_set or overlap:
-                    raise UndoBlockedBySimulationError(
-                        f"Cannot undo event seq={target_seq} ({target_ev.command_type}) because "
-                        f"later stateful simulation event seq={later_ev.seq} touched overlapping "
-                        f"target(s) {sorted(overlap or later_targets)}. Use RestoreSnapshot instead."
-                    )
+        for later_ev in ctx.repo.list_stateful_simulation_events_after(cmd.world_id, target_seq):
+            later_targets = set(later_ev.affected_targets)
+            overlap = target_set & later_targets
+            if "*" in later_targets or "*" in target_set or overlap:
+                raise UndoBlockedBySimulationError(
+                    f"Cannot undo event seq={target_seq} ({target_ev.command_type}) because "
+                    f"later stateful simulation event seq={later_ev.seq} touched overlapping "
+                    f"target(s) {sorted(overlap or later_targets)}. Use RestoreSnapshot instead."
+                )
 
         applier = bus.get_applier(target_ev.command_type)
         applier(ctx, cmd.world_id, target_ev.inverse_payload)

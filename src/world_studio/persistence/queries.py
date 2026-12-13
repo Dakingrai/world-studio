@@ -941,6 +941,24 @@ class ReadRepository:
             ).fetchall()
             return [_row_to_event(r) for r in rows]
 
+    def list_stateful_simulation_events_after(
+        self, world_id: str, after_seq: int
+    ) -> list[EventRecord]:
+        """Query only stateful simulation events with seq > after_seq using idx_events_stateful_sim."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT * FROM events
+                WHERE world_id = ?
+                  AND seq > ?
+                  AND actor_kind = 'simulation'
+                  AND simulation_mode = 'stateful_tick'
+                ORDER BY seq
+                """,
+                (world_id, after_seq),
+            ).fetchall()
+            return [_row_to_event(r) for r in rows]
+
     def get_event(self, world_id: str, seq: int) -> EventRecord:
         with self._conn() as conn:
             r = conn.execute(
