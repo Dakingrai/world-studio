@@ -208,12 +208,16 @@ class RuleEvaluationResult:
         self,
         *,
         derived_layers: list[DerivedLayerSpec] | None = None,
+        prune_layer_ids: list[str] | None = None,
         chunk_results: list[DerivedChunkResult] | None = None,
+        instance_property_updates: list[tuple[str, str, Any]] | None = None,
         warnings: list[ConsistencyWarningDraft] | None = None,
         replace_warnings_for_rule: bool = False,
     ) -> None:
         self.derived_layers = derived_layers or []
+        self.prune_layer_ids = prune_layer_ids or []
         self.chunk_results = chunk_results or []
+        self.instance_property_updates = instance_property_updates or []
         self.warnings = warnings or []
         self.replace_warnings_for_rule = replace_warnings_for_rule
 

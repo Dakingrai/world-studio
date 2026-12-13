@@ -51,7 +51,9 @@ def _output_feeds_input(out_ref: OutputRef, in_ref: InputRef) -> bool:
         in_field = in_ref.key.split(".")[-1]
         return out_field == in_field
     elif out_ref.kind == "instance_property" and in_ref.kind == "instance_archetype":
-        return True
+        out_scope = out_ref.key.split(":")[0] if ":" in out_ref.key else "*"
+        in_scope = in_ref.key.split(":")[0] if ":" in in_ref.key else "*"
+        return out_scope == "*" or in_scope == "*" or fnmatch.fnmatch(out_scope, in_scope)
     return False
 
 

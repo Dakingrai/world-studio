@@ -761,6 +761,39 @@ class ReadRepository:
                 return None
             return decode_wsr1(decompress_wsr1(bytes(r["data"])))
 
+    def list_derived_cache_metadata(self, world_id: str) -> list[dict[str, Any]]:
+        """List lightweight derived_raster_cache metadata without reading or decompressing blobs."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """
+                SELECT layer_id, cx, cy, cells_per_side, blob_sha256, is_dirty,
+                       rule_id, rule_version, params_hash, computed_at_event_seq
+                FROM derived_raster_cache
+                WHERE world_id = ?
+                ORDER BY layer_id, cx, cy
+                """,
+                (world_id,),
+            ).fetchall()
+            return [
+                {
+                    "layer_id": str(r["layer_id"]),
+                    "cx": int(r["cx"]),
+                    "cy": int(r["cy"]),
+                    "cells_per_side": int(r["cells_per_side"]),
+                    "blob_sha256": r["blob_sha256"],
+                    "is_dirty": bool(r["is_dirty"]),
+                    "rule_id": r["rule_id"],
+                    "rule_version": r["rule_version"],
+                    "params_hash": r["params_hash"],
+                    "computed_at_event_seq": (
+                        int(r["computed_at_event_seq"])
+                        if r["computed_at_event_seq"] is not None
+                        else None
+                    ),
+                }
+                for r in rows
+            ]
+
     def list_effective_layer_wsr_chunks(
         self,
         world_id: str,
@@ -975,6 +1008,14 @@ class ReadRepository:
         with self._conn() as conn:
             rows = conn.execute(
                 "SELECT * FROM events WHERE world_id = ? ORDER BY seq", (world_id,)
+            ).fetchall()
+            return [_row_to_event(r) for r in rows]
+
+    def list_events_after(self, world_id: str, after_seq: int) -> list[EventRecord]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM events WHERE world_id = ? AND seq > ? ORDER BY seq",
+                (world_id, after_seq),
             ).fetchall()
             return [_row_to_event(r) for r in rows]
 

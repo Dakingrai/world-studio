@@ -45,7 +45,12 @@ class RuleRegistry:
     def find_producer_for_instance_property(self, field_name: str) -> RulePlugin | None:
         for plugin in self.list_rules():
             for out in plugin.metadata.outputs:
-                if out.kind == "instance_property" and (out.key == field_name or out.key == "*"):
+                if out.kind == "instance_property" and (
+                    out.key == field_name
+                    or out.key == "*"
+                    or out.key.endswith(":*")
+                    or out.key.endswith(f":{field_name}")
+                ):
                     return plugin
         return None
 

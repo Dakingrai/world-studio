@@ -15,7 +15,14 @@ from world_studio.core.commands.models import (
 )
 from world_studio.core.errors import ConflictError, NotFoundError, ValidationError
 from world_studio.schemas_entities.units import is_canonical_si_unit
-from world_studio.spatial.raster import compress_wsr1, decode_wsr1, encode_wsr1, wsr1_sha256
+from world_studio.spatial.coords import chunk_bounds
+from world_studio.spatial.raster import (
+    RasterTile,
+    compress_wsr1,
+    decode_wsr1,
+    encode_wsr1,
+    wsr1_sha256,
+)
 
 _ALLOWED_CELL_SIZES = {1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0}
 
@@ -138,6 +145,43 @@ def _apply_raster_patch(ctx: HandlerContext, world_id: str, payload: dict[str, A
         )
 
 
+def _diff_tile_bbox_m(
+    *,
+    cx: int,
+    cy: int,
+    chunk_size_m: float,
+    cell_size_m: float,
+    old_tile: RasterTile | None,
+    new_tile: RasterTile | None,
+) -> list[float] | None:
+    """Compute exact planar [min_x, min_y, max_x, max_y] bounding box of changed cells in (cx, cy)."""
+    if old_tile is None and new_tile is None:
+        return None
+    if old_tile is None and new_tile is not None:
+        diff_mask = new_tile.valid
+    elif old_tile is not None and new_tile is None:
+        diff_mask = old_tile.valid
+    else:
+        assert old_tile is not None and new_tile is not None
+        diff_mask = (old_tile.valid != new_tile.valid) | (
+            old_tile.valid & new_tile.valid & (old_tile.values != new_tile.values)
+        )
+    if not np.any(diff_mask):
+        return None
+    rows, cols = np.nonzero(diff_mask)
+    r_min, r_max = int(rows.min()), int(rows.max())
+    c_min, c_max = int(cols.min()), int(cols.max())
+    base_x = float(cx) * chunk_size_m
+    base_y = float(cy) * chunk_size_m
+    eps = 1e-6
+    return [
+        base_x + c_min * cell_size_m,
+        base_y + r_min * cell_size_m,
+        base_x + (c_max + 1) * cell_size_m - eps,
+        base_y + (r_max + 1) * cell_size_m - eps,
+    ]
+
+
 def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> HandlerOutput:
     world = ctx.repo.get_world(cmd.world_id)
     layers_by_id = {ly.layer_id: ly for ly in ctx.repo.list_raster_layers(cmd.world_id)}
@@ -168,9 +212,16 @@ def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> Handle
                 f"Chunk ({ch.cx}, {ch.cy}) is not active in world '{cmd.world_id}'; activate it first"
             )
         old_sha = existing_refs.get((cmd.layer_id, cmd.plane, ch.cx, ch.cy))
+        old_tile = (
+            ctx.repo.get_raster_chunk_tile(cmd.world_id, cmd.layer_id, cmd.plane, ch.cx, ch.cy)
+            if old_sha is not None
+            else None
+        )
         new_sha: str | None
+        effective_new_tile: RasterTile | None
         if ch.wsr1_bytes is None:
             new_sha = None
+            effective_new_tile = None
         else:
             tile = decode_wsr1(ch.wsr1_bytes)
             if tile.cells_per_side != expected_n:
@@ -180,7 +231,9 @@ def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> Handle
             if not np.any(tile.valid):
                 # 100% unknown chunk -> remove ref rather than storing empty unknown chunk
                 new_sha = None
+                effective_new_tile = None
             else:
+                effective_new_tile = tile
                 canonical_wsr = encode_wsr1(tile)
                 new_sha = wsr1_sha256(canonical_wsr)
                 _writers.insert_immutable_raster_blob_if_absent(
@@ -192,6 +245,18 @@ def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> Handle
                     world_id=cmd.world_id,
                 )
 
+        mod_bbox = _diff_tile_bbox_m(
+            cx=ch.cx,
+            cy=ch.cy,
+            chunk_size_m=world.chunk_size_m,
+            cell_size_m=layer.cell_size_m,
+            old_tile=old_tile,
+            new_tile=effective_new_tile,
+        )
+        if mod_bbox is None and old_sha != new_sha:
+            cb = chunk_bounds(ch.cx, ch.cy, world.chunk_size_m)
+            mod_bbox = [cb.min_x, cb.min_y, cb.max_x, cb.max_y]
+
         fwd_transitions.append(
             {
                 "cx": ch.cx,
@@ -199,6 +264,7 @@ def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> Handle
                 "old_blob_sha256": old_sha,
                 "new_blob_sha256": new_sha,
                 "target_blob_sha256": new_sha,
+                "modified_bbox": mod_bbox,
             }
         )
         inv_transitions.append(

@@ -7,9 +7,11 @@ from typing import Any
 import world_studio.persistence._writers as _writers
 from world_studio.core.commands.bus import CommandBus, HandlerContext, HandlerOutput
 from world_studio.core.commands.models import (
+    ApplyDerivedSimulationCommand,
     RecordSimulationEventCommand,
     UpdateRuleConfigCommand,
 )
+from world_studio.core.types import EpistemicState, ProvenanceValue
 from world_studio.schemas_entities.validator import (
     normalize_untyped_rule_parameters,
     validate_rule_parameters,
@@ -97,8 +99,150 @@ def _handle_record_simulation_event(
     )
 
 
+def _handle_apply_derived_simulation(
+    ctx: HandlerContext, cmd: ApplyDerivedSimulationCommand
+) -> HandlerOutput:
+    ctx.repo.get_world(cmd.world_id)
+    rule_id = cmd.rule_snapshot.rule_id
+    rule_version = cmd.rule_snapshot.rule_version
+    params_sha = cmd.rule_snapshot.params_sha256
+
+    existing_layers = {ly.layer_id: ly for ly in ctx.repo.list_raster_layers(cmd.world_id)}
+    for dly in cmd.derived_layers:
+        prev_ly = existing_layers.get(dly.layer_id)
+        created_seq = prev_ly.created_event_seq if prev_ly is not None else ctx.seq
+        _writers.upsert_raster_layer(
+            ctx.tx,
+            world_id=cmd.world_id,
+            layer_id=dly.layer_id,
+            name=dly.name,
+            kind="derived",
+            cell_size_m=dly.cell_size_m,
+            si_unit=dly.si_unit,
+            value_min=dly.value_min,
+            value_max=dly.value_max,
+            producing_rule_id=rule_id,
+            producing_rule_version=rule_version,
+            target_definition_id=dly.target_definition_id,
+            target_definition_version=dly.target_definition_version,
+            created_event_seq=created_seq,
+        )
+
+    for prune_id in cmd.prune_layer_ids:
+        _writers.prune_unpinned_derived_layer(ctx.tx, world_id=cmd.world_id, layer_id=prune_id)
+
+    touched_set: set[tuple[int, int]] = set()
+    targets: list[str] = []
+    seen_targets: set[str] = set()
+
+    for ch in cmd.chunk_outputs:
+        _writers.upsert_derived_raster_cache(
+            ctx.tx,
+            world_id=cmd.world_id,
+            layer_id=ch.layer_id,
+            cx=ch.cx,
+            cy=ch.cy,
+            cells_per_side=ch.cells_per_side,
+            blob_sha256=ch.blob_sha256,
+            data=ch.compressed_wsr1,
+            is_dirty=False,
+            rule_id=rule_id,
+            rule_version=rule_version,
+            params_hash=params_sha,
+            computed_at_event_seq=ctx.seq,
+        )
+        touched_set.add((ch.cx, ch.cy))
+        t_key = f"derived_layer:{ch.layer_id}:{ch.cx}:{ch.cy}"
+        if t_key not in seen_targets:
+            seen_targets.add(t_key)
+            targets.append(t_key)
+
+    for prop_upd in cmd.instance_property_updates:
+        inst = ctx.repo.get_instance(cmd.world_id, prop_upd.instance_id)
+        props = dict(inst.properties)
+        prev_pv = props.get(prop_upd.field_name, ProvenanceValue.unknown())
+        if prev_pv.epistemic_state == EpistemicState.PINNED:
+            props[prop_upd.field_name] = ProvenanceValue.pinned(
+                prev_pv.value,
+                si_unit=prev_pv.si_unit,
+                simulated_value=prop_upd.derived_value,
+            )
+        elif prop_upd.derived_value is None:
+            props[prop_upd.field_name] = ProvenanceValue.unknown(si_unit=prev_pv.si_unit)
+        else:
+            props[prop_upd.field_name] = ProvenanceValue.derived(
+                prop_upd.derived_value,
+                si_unit=prev_pv.si_unit,
+                producing_rule_id=rule_id,
+                producing_rule_version=rule_version,
+            )
+        _writers.upsert_instance(
+            ctx.tx,
+            world_id=cmd.world_id,
+            instance_id=inst.instance_id,
+            archetype_id=inst.archetype_id,
+            archetype_version=inst.archetype_version,
+            definition_id=inst.definition_id,
+            definition_version=inst.definition_version,
+            is_singleton=inst.is_singleton,
+            name=inst.name,
+            properties=props,
+            is_deleted=inst.is_deleted,
+            created_event_seq=inst.created_event_seq,
+            updated_event_seq=inst.updated_event_seq,
+        )
+        t_key = f"derived_prop:{inst.instance_id}:{prop_upd.field_name}"
+        if t_key not in seen_targets:
+            seen_targets.add(t_key)
+            targets.append(t_key)
+
+    if cmd.replace_warnings:
+        _writers.delete_consistency_warnings_for_rule(
+            ctx.tx, world_id=cmd.world_id, rule_id=rule_id
+        )
+    for w in cmd.warnings:
+        _writers.upsert_consistency_warning(
+            ctx.tx,
+            world_id=cmd.world_id,
+            warning_id=w.warning_id,
+            rule_id=rule_id,
+            severity=w.severity,
+            target_kind=w.target_kind,
+            target_id=w.target_id,
+            x_m=w.x_m,
+            y_m=w.y_m,
+            code=w.code,
+            message=w.message,
+            details=w.details,
+            computed_at_event_seq=ctx.seq,
+        )
+
+    touched_sorted = [[cx, cy] for cx, cy in sorted(touched_set)]
+    snap_dict = cmd.rule_snapshot.model_dump(mode="json")
+    # Metadata-only forward_payload (zero raster blob bytes stored in events!)
+    metadata_payload: dict[str, Any] = {
+        "rule_id": rule_id,
+        "rule_version": rule_version,
+        "params_sha256": params_sha,
+        "touched_chunks": touched_sorted,
+        "warning_count": len(cmd.warnings),
+        "output_sha256": cmd.output_sha256,
+    }
+    return HandlerOutput(
+        world_id=cmd.world_id,
+        forward_payload=metadata_payload,
+        inverse_payload=None,
+        undoable=False,
+        simulation_mode="stateless_derived",
+        affected_targets=targets,
+        rule_snapshot=snap_dict,
+        result_data=metadata_payload,
+    )
+
+
 def register_simulation_handlers(bus: CommandBus) -> None:
     bus.register_handler(
         "UpdateRuleConfig", _handle_update_rule_config, applier=_apply_rule_config_payload
     )
     bus.register_handler("RecordSimulationEvent", _handle_record_simulation_event)
+    bus.register_handler("ApplyDerivedSimulation", _handle_apply_derived_simulation)

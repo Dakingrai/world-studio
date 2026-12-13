@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import math
 
+import numpy as np
+
 from world_studio.core.types import GeometryType, PlanarGeometry
 from world_studio.spatial.coords import BBox
 
@@ -94,6 +96,87 @@ def distance_point_to_geometry(px: float, py: float, geom: PlanarGeometry) -> fl
                 )
                 if d < best:
                     best = d
+        return best
+
+    raise ValueError(f"Unsupported geometry_type: {geom.geometry_type}")
+
+
+def _distance_grid_to_segment(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    ax: float,
+    ay: float,
+    bx: float,
+    by: float,
+) -> np.ndarray:
+    dx = bx - ax
+    dy = by - ay
+    seg_len_sq = dx * dx + dy * dy
+    if seg_len_sq == 0.0:
+        return np.hypot(xs - ax, ys - ay)
+    t = np.clip(((xs - ax) * dx + (ys - ay) * dy) / seg_len_sq, 0.0, 1.0)
+    proj_x = ax + t * dx
+    proj_y = ay + t * dy
+    return np.hypot(xs - proj_x, ys - proj_y)
+
+
+def _grid_in_ring(xs: np.ndarray, ys: np.ndarray, ring: list[list[float]]) -> np.ndarray:
+    inside = np.zeros(xs.shape, dtype=np.bool_)
+    n = len(ring)
+    for i in range(n - 1):
+        x1, y1 = float(ring[i][0]), float(ring[i][1])
+        x2, y2 = float(ring[i + 1][0]), float(ring[i + 1][1])
+        dy = y2 - y1
+        if dy == 0.0:
+            continue
+        cond_y = (y1 > ys) != (y2 > ys)
+        x_intersect = (x2 - x1) * (ys - y1) / dy + x1
+        inside ^= cond_y & (xs < x_intersect)
+    return inside
+
+
+def distance_grid_to_geometry(
+    xs: np.ndarray, ys: np.ndarray, geom: PlanarGeometry
+) -> np.ndarray:
+    """Vectorized Euclidean distance in meters from coordinate arrays (xs, ys) to geom."""
+    if geom.geometry_type == GeometryType.POINT:
+        cx, cy = float(geom.coordinates[0]), float(geom.coordinates[1])
+        return np.hypot(xs - cx, ys - cy)
+
+    if geom.geometry_type == GeometryType.LINESTRING:
+        pts: list[list[float]] = geom.coordinates
+        best = np.full(xs.shape, np.inf, dtype=np.float64)
+        for i in range(len(pts) - 1):
+            d = _distance_grid_to_segment(
+                xs,
+                ys,
+                float(pts[i][0]),
+                float(pts[i][1]),
+                float(pts[i + 1][0]),
+                float(pts[i + 1][1]),
+            )
+            best = np.minimum(best, d)
+        return best
+
+    if geom.geometry_type == GeometryType.POLYGON:
+        rings: list[list[list[float]]] = geom.coordinates
+        in_poly = _grid_in_ring(xs, ys, rings[0])
+        for hole in rings[1:]:
+            in_poly &= ~_grid_in_ring(xs, ys, hole)
+
+        best = np.full(xs.shape, np.inf, dtype=np.float64)
+        for ring in rings:
+            for i in range(len(ring) - 1):
+                d = _distance_grid_to_segment(
+                    xs,
+                    ys,
+                    float(ring[i][0]),
+                    float(ring[i][1]),
+                    float(ring[i + 1][0]),
+                    float(ring[i + 1][1]),
+                )
+                best = np.minimum(best, d)
+        best[in_poly] = 0.0
         return best
 
     raise ValueError(f"Unsupported geometry_type: {geom.geometry_type}")

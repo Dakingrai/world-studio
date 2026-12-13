@@ -683,6 +683,119 @@ def garbage_collect_derived_cache(db: Database, *, world_id: str | None = None) 
         return cur.rowcount
 
 
+def mark_derived_chunks_dirty(
+    tx: WriteTransaction,
+    *,
+    world_id: str,
+    layer_id: str,
+    chunks: list[tuple[int, int]] | None = None,
+) -> None:
+    conn = _check_tx(tx)
+    if chunks is None:
+        conn.execute(
+            "UPDATE derived_raster_cache SET is_dirty = 1 WHERE world_id = ? AND layer_id = ?",
+            (world_id, layer_id),
+        )
+        return
+    for cx, cy in chunks:
+        conn.execute(
+            """
+            UPDATE derived_raster_cache
+            SET is_dirty = 1
+            WHERE world_id = ? AND layer_id = ? AND cx = ? AND cy = ?
+            """,
+            (world_id, layer_id, int(cx), int(cy)),
+        )
+
+
+def prune_unpinned_derived_layer(
+    tx: WriteTransaction,
+    *,
+    world_id: str,
+    layer_id: str,
+) -> None:
+    """Remove a derived raster_layers descriptor and its cache if it has zero pin_override refs."""
+    conn = _check_tx(tx)
+    pin_row = conn.execute(
+        "SELECT 1 FROM raster_chunk_refs WHERE world_id = ? AND layer_id = ? LIMIT 1",
+        (world_id, layer_id),
+    ).fetchone()
+    conn.execute(
+        "DELETE FROM derived_raster_cache WHERE world_id = ? AND layer_id = ?",
+        (world_id, layer_id),
+    )
+    if pin_row is None:
+        conn.execute(
+            "DELETE FROM raster_layers WHERE world_id = ? AND layer_id = ? AND kind = 'derived'",
+            (world_id, layer_id),
+        )
+
+
+def delete_consistency_warnings_for_rule(
+    tx: WriteTransaction,
+    *,
+    world_id: str,
+    rule_id: str,
+) -> None:
+    conn = _check_tx(tx)
+    conn.execute(
+        "DELETE FROM consistency_warnings WHERE world_id = ? AND rule_id = ?",
+        (world_id, rule_id),
+    )
+
+
+def upsert_consistency_warning(
+    tx: WriteTransaction,
+    *,
+    world_id: str,
+    warning_id: str,
+    rule_id: str,
+    severity: str,
+    target_kind: str,
+    target_id: str,
+    x_m: float | None,
+    y_m: float | None,
+    code: str,
+    message: str,
+    details: dict[str, Any],
+    computed_at_event_seq: int,
+) -> None:
+    conn = _check_tx(tx)
+    conn.execute(
+        """
+        INSERT INTO consistency_warnings (
+            world_id, warning_id, rule_id, severity, target_kind, target_id,
+            x_m, y_m, code, message, details_json, computed_at_event_seq
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(world_id, warning_id) DO UPDATE SET
+            rule_id = excluded.rule_id,
+            severity = excluded.severity,
+            target_kind = excluded.target_kind,
+            target_id = excluded.target_id,
+            x_m = excluded.x_m,
+            y_m = excluded.y_m,
+            code = excluded.code,
+            message = excluded.message,
+            details_json = excluded.details_json,
+            computed_at_event_seq = excluded.computed_at_event_seq
+        """,
+        (
+            world_id,
+            warning_id,
+            rule_id,
+            severity,
+            target_kind,
+            target_id,
+            x_m,
+            y_m,
+            code,
+            message,
+            canonical_json_dumps(details),
+            computed_at_event_seq,
+        ),
+    )
+
+
 def delete_rule_config(tx: WriteTransaction, *, world_id: str, rule_id: str) -> None:
     conn = _check_tx(tx)
     conn.execute(

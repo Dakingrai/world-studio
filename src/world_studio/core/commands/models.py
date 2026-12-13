@@ -293,6 +293,68 @@ class RecordSimulationEventCommand(BaseCommand):
     output_sha256: str
 
 
+class DerivedLayerUpsertInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    layer_id: str = Field(pattern=r"^[a-z][a-z0-9_:-]*$")
+    name: str
+    cell_size_m: float = 8.0
+    si_unit: str = "1"
+    value_min: float | None = None
+    value_max: float | None = None
+    target_definition_id: str | None = None
+    target_definition_version: int | None = None
+
+
+class DerivedChunkCacheInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    layer_id: str
+    cx: int
+    cy: int
+    cells_per_side: int
+    blob_sha256: str
+    compressed_wsr1: bytes
+
+
+class ConsistencyWarningInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    warning_id: str
+    severity: Literal["info", "warning", "error"] = "warning"
+    target_kind: str
+    target_id: str
+    x_m: float | None = None
+    y_m: float | None = None
+    code: str
+    message: str
+    details: dict[str, Any] = Field(default_factory=dict)
+
+
+class DerivedInstancePropertyInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instance_id: str
+    field_name: str
+    derived_value: Any  # None means simulated state is UNKNOWN
+
+
+class ApplyDerivedSimulationCommand(BaseCommand):
+    """Writes derived rasters/warnings into mutable caches and logs metadata-only simulation event."""
+
+    command_type: str = "ApplyDerivedSimulation"
+    actor_kind: Literal["author", "simulation", "system"] = "simulation"
+    world_id: str
+    rule_snapshot: RuleExecutionSnapshot
+    derived_layers: list[DerivedLayerUpsertInput] = Field(default_factory=list)
+    prune_layer_ids: list[str] = Field(default_factory=list)
+    chunk_outputs: list[DerivedChunkCacheInput] = Field(default_factory=list)
+    instance_property_updates: list[DerivedInstancePropertyInput] = Field(default_factory=list)
+    replace_warnings: bool = False
+    warnings: list[ConsistencyWarningInput] = Field(default_factory=list)
+    output_sha256: str
+
+
 # ============================================================================
 # UNDO, REDO, SNAPSHOTS & BRANCHING COMMANDS (ADR-001)
 # ============================================================================

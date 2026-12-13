@@ -13,7 +13,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict
 
-from world_studio.core.types import canonical_json_bytes
+from world_studio.core.types import EpistemicState, ProvenanceValue, canonical_json_bytes
 from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.schemas_entities.models import EMPTY_EVENT_CHAIN_SHA256
@@ -97,6 +97,24 @@ def compute_current_state_hash(
         return _compute_current_state_hash_bound(repo, world_id)
 
 
+def _normalize_instance_props_for_state_hash(
+    is_singleton: bool, props: dict[str, ProvenanceValue]
+) -> dict[str, Any]:
+    if is_singleton:
+        return {k: v.model_dump(mode="json") for k, v in props.items()}
+    out: dict[str, Any] = {}
+    for k, v in props.items():
+        if v.epistemic_state == EpistemicState.DERIVED:
+            out[k] = ProvenanceValue.unknown(si_unit=v.si_unit).model_dump(mode="json")
+        elif v.epistemic_state == EpistemicState.PINNED:
+            out[k] = ProvenanceValue.pinned(
+                v.value, si_unit=v.si_unit, simulated_value=None
+            ).model_dump(mode="json")
+        else:
+            out[k] = v.model_dump(mode="json")
+    return out
+
+
 def _compute_current_state_hash_bound(repo: ReadRepository, world_id: str) -> str:
 
     world = repo.get_world(world_id)
@@ -114,6 +132,10 @@ def _compute_current_state_hash_bound(repo: ReadRepository, world_id: str) -> st
     active_chunks = repo.list_active_chunks(world_id)
     layers = repo.list_raster_layers(world_id)
     chunk_refs = repo.list_raster_chunk_refs(world_id)
+    pinned_layer_ids = {str(ref["layer_id"]) for ref in chunk_refs}
+    authoritative_layers = [
+        ly for ly in layers if ly.kind == "authored" or ly.layer_id in pinned_layer_ids
+    ]
 
     state_sections: dict[str, str] = {
         "world_config": _hash_bytes(
@@ -180,9 +202,9 @@ def _compute_current_state_hash_bound(repo: ReadRepository, world_id: str) -> st
                             "definition_version": i.definition_version,
                             "is_singleton": i.is_singleton,
                             "name": i.name,
-                            "properties": {
-                                k: v.model_dump(mode="json") for k, v in i.properties.items()
-                            },
+                            "properties": _normalize_instance_props_for_state_hash(
+                                i.is_singleton, i.properties
+                            ),
                             "geometry": (
                                 i.geometry.model_dump(mode="json")
                                 if i.geometry is not None
@@ -269,7 +291,7 @@ def _compute_current_state_hash_bound(repo: ReadRepository, world_id: str) -> st
                         }
                     ),
                 )
-                for ly in layers
+                for ly in authoritative_layers
             ]
         ),
         "spatial_authored_rasters": _hash_prehashed_collection(
