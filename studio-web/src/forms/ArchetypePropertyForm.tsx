@@ -105,6 +105,13 @@ function formatProvenanceReadout(field: FieldSpec, rawVal: unknown, displayUnit:
   return JSON.stringify(rawVal);
 }
 
+export function shouldShowFormSubmitButton(
+  fields: FieldSpec[],
+  hasExtraHeaderFields: boolean,
+): boolean {
+  return hasExtraHeaderFields || fields.some((f) => !f.derived_by_rule);
+}
+
 export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
   fields,
   initialProperties,
@@ -543,7 +550,7 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
         );
       })}
 
-      {fields.some((f) => !f.derived_by_rule) && (
+      {shouldShowFormSubmitButton(fields, Boolean(extraHeaderFields)) && (
         <button
           type="submit"
           className="primary"

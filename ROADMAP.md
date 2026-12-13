@@ -9,7 +9,7 @@ Only **Milestones 1 (1a, 1b, 1c) and 2** belong to the initial version. Each gat
 | **M1a** *(Completed)* | Headless Data Kernel, Single Command Layer, YAML Archetype Registration (all 4 kinds), Singleton Fundamentals/Clock, Immutable Versioned Definitions + Mutable Archival, Direct & Paired Instances + Planar Geometries, Same-Schema `v1->v2` Migration, Snapshots, Non-Destructive Undo/Redo, Canonical Export/Import | **Passed:** 40 unit, AST architecture-guard, integration, and canonical SHA-256 round-trip equivalence tests (`ruff` + `mypy --strict` clean) |
 | **M1b** *(Completed)* | Planar `(0,0)`-centered Chunked Raster Store (`float32` + explicit unknown mask), Cross-Chunk Halos & Mask-Aware Resampling, Content-Addressed Chunk Blobs, Stroke-Level `RasterPatchCommand`, Archetype-Driven Planar Geometries (`instance_geometries`), Interactive 2D HTML5 Canvas Map Shell | **Passed:** 48 Python tests + 4 Vitest tests + end-to-end live browser verification (pan/zoom across negative/positive coords, chunk activation, paint/erase-to-unknown, YAML watercourse drawing, point inspection, UI undo/redo) |
 | **M1c** *(Completed)* | Five Studio Workspaces (World, Catalog, Entities, Rules, History) + Markdown Notes & References; Read-Only Archetype Inspector + YAML Registration UI; Auto-Generated Unit/Provenance Forms; UI Undo/Redo | **Passed:** 56 fast Python tests + property fuzz suite + 8 Vitest tests + end-to-end live browser verification across all workspaces with zero console errors |
-| **M2** | Editable Sky/Calendar & Climate Fundamentals; Python `RulePlugin` Registry & Halo-Aware Dependency DAG; Soil Moisture, Growing Season & Species Suitability Rasters; Plant Placement, Consistency Warnings, Pinning/Overrides, `rule.explain(target)` Causal Panel | Complete First Causal Slice across chunk boundaries verified by automated cross-chunk seamlessness & explainability tests |
+| **M2** *(Completed)* | Editable Sky/Calendar & Climate Fundamentals; Python `RulePlugin` Registry & Halo-Aware Dependency DAG; Soil Moisture, Growing Season & Species Suitability Rasters; Plant Placement, Consistency Warnings, Pinning/Overrides, `rule.explain(target)` Causal Panel | **Passed:** 66 Python tests (including slow 40×300 fuzz & 5,000-event `<100ms` snapshot benchmark) + 9 Vitest tests + end-to-end live browser verification across chunk boundaries |
 | *M3–M5* | *Future out-of-scope: Settlements/Inhabitants/Active Clock (M3), Subjective Memory & Tiered Cognition (M4), 3D Client (M5)* | *Boundaries preserved only; no implementation in M1–M2* |
 
 ---
@@ -109,12 +109,12 @@ All Milestone 1a tests run against **ephemeral SQLite databases** (`tmp_path` fi
 
 ## 3. Initial Version Success Criteria Checklist (M1 + M2)
 
-- [ ] Empty studio workspace launches with zero pre-seeded demo worlds; new world starts at `(0, 0)` and expands into negative and positive coordinates.
-- [ ] Author configures sky/calendar fundamentals and climate baselines, paints elevation rasters (with explicit uncharted masks), and draws water vectors.
-- [ ] Author registers YAML Archetype into SQLite and creates custom definitions; altering or deleting the external YAML file has zero impact on the world.
-- [ ] Updating a definition creates v2 while v1 instances remain bound to v1; selected instances migrate cleanly from v1 to v2 (same archetype schema).
-- [ ] Editing elevation or adding a stream near a chunk edge updates derived soil moisture, growing season, and species suitability seamlessly across adjacent chunks within `halo_meters`.
-- [ ] Clicking any derived cell or instance property shows `rule.explain()` inputs, parameters, intermediate terms, override comparison, and downstream dependents.
-- [ ] Placed plant instances emit non-blocking warnings in unsuitable or uncharted cells; author pins/overrides retain visibility of underlying simulated values.
-- [ ] Markdown notes and open-question tags attach to world objects; atomic command history supports non-destructive undo/redo and snapshots.
-- [ ] Full world export (with registered archetypes and binary rasters) imports into a fresh SQLite DB passing canonical content-hash equivalence.
+- [x] Empty studio workspace launches with zero pre-seeded demo worlds; new world starts at `(0, 0)` and expands into negative and positive coordinates.
+- [x] Author configures sky/calendar fundamentals and climate baselines, paints elevation rasters (with explicit uncharted masks), and draws water vectors.
+- [x] Author registers YAML Archetype into SQLite and creates custom definitions; altering or deleting the external YAML file has zero impact on the world.
+- [x] Updating a definition creates v2 while v1 instances remain bound to v1; selected instances migrate cleanly from v1 to v2 (same archetype schema).
+- [x] Editing elevation or adding a stream near a chunk edge updates derived soil moisture, growing season, and species suitability seamlessly across adjacent chunks within `halo_meters`.
+- [x] Clicking any derived cell or instance property shows `rule.explain()` inputs, parameters, intermediate terms, override comparison, and downstream dependents.
+- [x] Placed plant instances emit non-blocking warnings in unsuitable or uncharted cells; author pins/overrides retain visibility of underlying simulated values.
+- [x] Markdown notes and open-question tags attach to world objects; atomic command history supports non-destructive undo/redo and snapshots.
+- [x] Full world export (with registered archetypes and binary rasters) imports into a fresh SQLite DB passing canonical content-hash equivalence.

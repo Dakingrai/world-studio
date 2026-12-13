@@ -10,7 +10,8 @@ interface CausalExplanationPanelProps {
 function renderValue(val: unknown, unit: string | null): string {
   if (val === null || val === undefined) return "unknown";
   if (typeof val === "number") {
-    return `${formatUnitNumber(val)}${unit ? ` ${unit}` : ""}`;
+    const clean = Number.isFinite(val) ? Number(val.toPrecision(6)) : val;
+    return `${formatUnitNumber(clean)}${unit ? ` ${unit}` : ""}`;
   }
   if (typeof val === "boolean" || typeof val === "string") {
     return `${String(val)}${unit ? ` ${unit}` : ""}`;
