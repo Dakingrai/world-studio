@@ -23,7 +23,8 @@ export type MapTool =
   | "activate_chunk"
   | "brush_paint"
   | "brush_erase"
-  | "draw_vector";
+  | "draw_vector"
+  | "place_definition_instance";
 
 export interface LayerRenderState {
   layer: RasterLayerRecord;
@@ -44,6 +45,7 @@ interface PlanarMapCanvasProps {
   vectorGeometryMode: "Point" | "LineString" | "Polygon";
   draftVertices: Array<[number, number]>;
   inspectedPoint: [number, number] | null;
+  focusTarget?: { x: number; y: number; seq: number } | null;
   onInspectPoint: (xM: number, yM: number) => void;
   onActivateChunks: (chunks: Array<[number, number]>) => Promise<void>;
   onCommitBrushPatch: (
@@ -52,6 +54,7 @@ interface PlanarMapCanvasProps {
     chunks: Array<{ cx: number; cy: number; wsr1_b64: string | null }>,
   ) => Promise<void>;
   onAddDraftVertex: (pt: [number, number]) => void;
+  onPlaceDefinitionPoint?: (pt: [number, number]) => void;
 }
 
 function elevationColor(val: number): [number, number, number] {
@@ -108,10 +111,12 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
   vectorGeometryMode,
   draftVertices,
   inspectedPoint,
+  focusTarget,
   onInspectPoint,
   onActivateChunks,
   onCommitBrushPatch,
   onAddDraftVertex,
+  onPlaceDefinitionPoint,
 }) => {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -144,6 +149,16 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
 
   const chunkDragRef = useRef<Set<string> | null>(null);
   const [renderTick, setRenderTick] = useState(0);
+
+  // Jump-to-Map camera recenter when focusTarget updates
+  useEffect(() => {
+    if (!focusTarget) return;
+    setCamera((prev) => ({
+      centerX: focusTarget.x,
+      centerY: focusTarget.y,
+      pixelsPerMeter: Math.max(prev.pixelsPerMeter, 1.6),
+    }));
+  }, [focusTarget]);
 
   // Observe container resize
   useEffect(() => {
@@ -559,6 +574,11 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
 
     if (tool === "draw_vector") {
       onAddDraftVertex([Number(worldPt[0].toFixed(2)), Number(worldPt[1].toFixed(2))]);
+      return;
+    }
+
+    if (tool === "place_definition_instance" && onPlaceDefinitionPoint) {
+      onPlaceDefinitionPoint([Number(worldPt[0].toFixed(2)), Number(worldPt[1].toFixed(2))]);
     }
   };
 
