@@ -1,12 +1,15 @@
 import React, { useEffect, useMemo, useState } from "react";
 import {
+  type ConsistencyWarning,
   type DefinitionRecord,
+  type ExplainTrace,
   type InstanceRecord,
   type NoteRecord,
   type RegisteredArchetype,
   type RelationshipRecord,
   api,
 } from "../api";
+import { CausalExplanationPanel } from "../components/CausalExplanationPanel";
 import { ArchetypePropertyForm } from "../forms/ArchetypePropertyForm";
 
 interface EntitiesWorkspaceProps {
@@ -16,6 +19,7 @@ interface EntitiesWorkspaceProps {
   instances: InstanceRecord[];
   relationships: RelationshipRecord[];
   notes: NoteRecord[];
+  warnings?: ConsistencyWarning[];
   initialSelectedInstanceId?: string | null;
   onRefresh: () => Promise<void>;
   onJumpToMap: (xM: number, yM: number, instanceId: string) => void;
@@ -50,6 +54,7 @@ export const EntitiesWorkspace: React.FC<EntitiesWorkspaceProps> = ({
   instances,
   relationships,
   notes,
+  warnings = [],
   initialSelectedInstanceId,
   onRefresh,
   onJumpToMap,
@@ -73,11 +78,16 @@ export const EntitiesWorkspace: React.FC<EntitiesWorkspaceProps> = ({
 
   // Migration target state
   const [migrationTargetVer, setMigrationTargetVer] = useState<number | null>(null);
+  const [explainTrace, setExplainTrace] = useState<ExplainTrace | null>(null);
 
   // New Relationship form
   const [relType, setRelType] = useState("related_to");
   const [relTargetKind, setRelTargetKind] = useState<"instance" | "definition">("instance");
   const [relTargetId, setRelTargetId] = useState("");
+
+  useEffect(() => {
+    setExplainTrace(null);
+  }, [selectedId]);
 
   useEffect(() => {
     if (initialSelectedInstanceId) {
@@ -549,6 +559,24 @@ export const EntitiesWorkspace: React.FC<EntitiesWorkspaceProps> = ({
               )}
             </div>
 
+            {/* INSTANCE CONSISTENCY WARNINGS */}
+            {warnings
+              .filter((w) => w.target_kind === "instance" && w.target_id === selectedInstance.instance_id)
+              .map((w) => (
+                <div
+                  key={w.warning_id}
+                  className="section-card"
+                  style={{ borderColor: "#f59e0b" }}
+                  data-testid={`entity-warning-${w.code}`}
+                >
+                  <div className="inline-row">
+                    <strong>⚠ {w.code}</strong>
+                    <span className="badge badge-pinned">{w.severity}</span>
+                  </div>
+                  <span style={{ fontSize: 12 }}>{w.message}</span>
+                </div>
+              ))}
+
             {/* INSTANCE PROPERTIES + PROVENANCE / PIN OVERRIDES */}
             <div className="section-card">
               <h3 className="section-title">Instance Properties & Provenance</h3>
@@ -584,9 +612,29 @@ export const EntitiesWorkspace: React.FC<EntitiesWorkspaceProps> = ({
                     );
                     await onRefresh();
                   }}
+                  onExplainProperty={async (fieldName) => {
+                    try {
+                      setErrorMsg(null);
+                      const tr = await api.explainTarget(worldId, {
+                        target_kind: "instance_property",
+                        instance_id: selectedInstance.instance_id,
+                        field_name: fieldName,
+                      });
+                      setExplainTrace(tr);
+                    } catch (err) {
+                      setErrorMsg(err instanceof Error ? err.message : String(err));
+                    }
+                  }}
                 />
               )}
             </div>
+
+            {explainTrace && (
+              <CausalExplanationPanel
+                trace={explainTrace}
+                onClose={() => setExplainTrace(null)}
+              />
+            )}
 
             {/* NAVIGABLE RELATIONSHIPS */}
             <div className="section-card" data-testid="relationships-card">

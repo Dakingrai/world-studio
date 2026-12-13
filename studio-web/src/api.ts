@@ -168,6 +168,10 @@ export interface RasterLayerRecord {
   si_unit: string;
   value_min: number | null;
   value_max: number | null;
+  producing_rule_id?: string | null;
+  producing_rule_version?: string | null;
+  target_definition_id?: string | null;
+  target_definition_version?: number | null;
 }
 
 export interface PointInspectionResult {
@@ -184,6 +188,7 @@ export interface PointInspectionResult {
       epistemic_state: "unknown" | "authored" | "derived" | "pinned";
       value: number | null;
       simulated_value: number | null;
+      producing_rule_id?: string | null;
       cell: [number, number];
     }
   >;
@@ -237,6 +242,111 @@ export interface ConsistencyWarning {
   y_m: number | null;
   code: string;
   message: string;
+  details?: Record<string, unknown>;
+}
+
+export interface RuleParameterSpec {
+  name: string;
+  label: string;
+  param_type: "float" | "int" | "bool" | "enum";
+  default: boolean | number | string;
+  si_unit: string | null;
+  display_unit: string | null;
+  min_value: number | null;
+  max_value: number | null;
+  enum_values: string[] | null;
+  description: string;
+}
+
+export interface RegisteredRulePlugin {
+  rule_id: string;
+  version: string;
+  display_name: string;
+  description: string;
+  update_mode: "stateless_derived" | "stateful_tick";
+  halo_meters: number;
+  halo_param_name: string | null;
+  effective_halo_meters: number;
+  enabled: boolean;
+  inputs: Array<{ kind: string; key: string; description?: string }>;
+  outputs: Array<{
+    kind: string;
+    key: string;
+    cell_size_m?: number | null;
+    si_unit?: string | null;
+    description?: string;
+  }>;
+  parameters: RuleParameterSpec[];
+  resolved_parameters: Record<string, boolean | number | string>;
+  dirty_chunks: Array<[number, number]>;
+  dirty_chunk_count: number;
+  needs_entity_evaluation: boolean;
+  is_dirty: boolean;
+  direct_upstream: string[];
+  direct_downstream: string[];
+  last_computed_event_seq: number | null;
+}
+
+export interface RulesOverviewResponse {
+  registered_plugins: RegisteredRulePlugin[];
+  dag: {
+    topological_order: string[];
+    edges: Array<[string, string]>;
+    total_dirty_rules: number;
+  };
+  rule_configs: RuleConfigRecord[];
+  warnings: ConsistencyWarning[];
+}
+
+export interface ExplainTrace {
+  target: {
+    target_kind: "raster_point" | "instance_property" | "singleton_field";
+    layer_id: string | null;
+    x_m: number | null;
+    y_m: number | null;
+    instance_id: string | null;
+    field_name: string | null;
+  };
+  producing_rule_id: string;
+  producing_rule_version: string;
+  producing_rule_name: string;
+  halo_meters: number;
+  epistemic_state: EpistemicState;
+  effective_value: unknown;
+  si_unit: string | null;
+  summary: string;
+  inputs: Array<{
+    name: string;
+    source: string;
+    epistemic_state: EpistemicState;
+    value: unknown;
+    si_unit: string | null;
+    note: string;
+  }>;
+  parameters: Array<{
+    name: string;
+    label: string;
+    value: boolean | number | string;
+    si_unit: string | null;
+    display_unit: string | null;
+  }>;
+  intermediate_terms: Array<{
+    name: string;
+    label: string;
+    value: unknown;
+    si_unit: string | null;
+    formula: string;
+  }>;
+  pin_comparison: {
+    is_pinned: boolean;
+    effective_state: EpistemicState;
+    effective_value: unknown;
+    simulated_state: EpistemicState;
+    simulated_value: unknown;
+    pinned_value: unknown;
+    si_unit: string | null;
+  };
+  downstream_dependents: string[];
 }
 
 async function requestJson<T>(url: string, init?: RequestInit): Promise<T> {
@@ -454,11 +564,61 @@ export const api = {
     }),
 
   getRulesOverview: (worldId: string) =>
-    requestJson<{
-      registered_plugins: unknown[];
-      rule_configs: RuleConfigRecord[];
-      warnings: ConsistencyWarning[];
-    }>(`/api/worlds/${worldId}/rules`),
+    requestJson<RulesOverviewResponse>(`/api/worlds/${worldId}/rules`),
+  updateRuleConfig: (
+    worldId: string,
+    ruleId: string,
+    payload: { rule_version?: string; enabled: boolean; parameters: Record<string, unknown> },
+  ) =>
+    requestJson<RuleConfigRecord>(`/api/worlds/${worldId}/rules/${encodeURIComponent(ruleId)}/config`, {
+      method: "PUT",
+      body: JSON.stringify(payload),
+    }),
+  recalculateRules: (
+    worldId: string,
+    payload?: { only_dirty?: boolean; rule_ids?: string[] | null },
+  ) =>
+    requestJson<{ executed: Array<Record<string, unknown>>; warnings: ConsistencyWarning[] }>(
+      `/api/worlds/${worldId}/rules/recalculate`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          only_dirty: payload?.only_dirty ?? true,
+          rule_ids: payload?.rule_ids ?? null,
+        }),
+      },
+    ),
+  pinRasterCell: (
+    worldId: string,
+    layerId: string,
+    payload: { x_m: number; y_m: number; pinned_value: number | null },
+  ) =>
+    requestJson<{ event_seq: number }>(
+      `/api/worlds/${worldId}/spatial/layers/${encodeURIComponent(layerId)}/pin-cell`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
+  explainTarget: (
+    worldId: string,
+    params: {
+      target_kind: "raster_point" | "instance_property" | "singleton_field";
+      layer_id?: string;
+      x_m?: number;
+      y_m?: number;
+      instance_id?: string;
+      field_name?: string;
+    },
+  ) => {
+    const qs = new URLSearchParams({ target_kind: params.target_kind });
+    if (params.layer_id !== undefined) qs.set("layer_id", params.layer_id);
+    if (params.x_m !== undefined) qs.set("x_m", String(params.x_m));
+    if (params.y_m !== undefined) qs.set("y_m", String(params.y_m));
+    if (params.instance_id !== undefined) qs.set("instance_id", params.instance_id);
+    if (params.field_name !== undefined) qs.set("field_name", params.field_name);
+    return requestJson<ExplainTrace>(`/api/worlds/${worldId}/explain?${qs.toString()}`);
+  },
 
   getActiveChunks: (worldId: string) =>
     requestJson<{ chunk_size_m: number; active_chunks: Array<[number, number]> }>(

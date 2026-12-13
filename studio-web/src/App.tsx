@@ -1,7 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   type CalendarReadout,
+  type ConsistencyWarning,
   type DefinitionRecord,
+  type ExplainTrace,
   type InstanceRecord,
   type NoteAttachment,
   type NoteRecord,
@@ -13,6 +15,7 @@ import {
   type WorldRecord,
   api,
 } from "./api";
+import { CausalExplanationPanel } from "./components/CausalExplanationPanel";
 import { ArchetypePropertyForm } from "./forms/ArchetypePropertyForm";
 import {
   type LayerRenderState,
@@ -54,6 +57,15 @@ export const App: React.FC = () => {
   const [instances, setInstances] = useState<InstanceRecord[]>([]);
   const [relationships, setRelationships] = useState<RelationshipRecord[]>([]);
   const [notes, setNotes] = useState<NoteRecord[]>([]);
+  const [warnings, setWarnings] = useState<ConsistencyWarning[]>([]);
+  const [dirtyRuleCount, setDirtyRuleCount] = useState(0);
+  const [recalcBusy, setRecalcBusy] = useState(false);
+
+  // Vector layer visibility & opacity + Sky/Climate Fundamentals drawer
+  const [vectorsVisible, setVectorsVisible] = useState(true);
+  const [vectorsOpacity, setVectorsOpacity] = useState(1.0);
+  const [showFundamentals, setShowFundamentals] = useState(false);
+  const [selectedSingletonArchId, setSelectedSingletonArchId] = useState("");
 
   // Cross-workspace navigation state
   const [focusMapTarget, setFocusMapTarget] = useState<{ x: number; y: number; seq: number } | null>(
@@ -90,9 +102,11 @@ export const App: React.FC = () => {
   const [placeInstName, setPlaceInstName] = useState("");
   const [pendingPlacedCoords, setPendingPlacedCoords] = useState<[number, number] | null>(null);
 
-  // Point Inspection state
+  // Point Inspection & Causal Explanation state
   const [inspectedPoint, setInspectedPoint] = useState<[number, number] | null>(null);
   const [inspectionResult, setInspectionResult] = useState<PointInspectionResult | null>(null);
+  const [pointExplainTrace, setPointExplainTrace] = useState<ExplainTrace | null>(null);
+  const [cellPinDrafts, setCellPinDrafts] = useState<Record<string, string>>({});
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
 
   const loadWorlds = useCallback(async () => {
@@ -124,6 +138,7 @@ export const App: React.FC = () => {
         instList,
         relList,
         noteList,
+        rulesRes,
       ] = await Promise.all([
         api.getWorldSummary(worldId),
         api.getActiveChunks(worldId),
@@ -134,6 +149,7 @@ export const App: React.FC = () => {
         api.listInstances(worldId),
         api.listRelationships(worldId),
         api.listNotes(worldId),
+        api.getRulesOverview(worldId),
       ]);
 
       setActiveWorld(summary.world);
@@ -147,6 +163,8 @@ export const App: React.FC = () => {
       setInstances(instList.filter((i) => !i.is_singleton));
       setRelationships(relList);
       setNotes(noteList);
+      setWarnings(rulesRes.warnings);
+      setDirtyRuleCount(rulesRes.dag.total_dirty_rules);
 
       const chunkMaps = await Promise.all(
         layerRecords.map(async (ly) => {
@@ -161,13 +179,28 @@ export const App: React.FC = () => {
       const byId = new Map(chunkMaps.map((x) => [x.layerId, x.map]));
 
       setLayers((prev) => {
+        const prevOrder = prev.map((p) => p.layer.layer_id);
         const prevMeta = new Map(prev.map((p) => [p.layer.layer_id, p]));
-        return layerRecords.map((ly) => ({
-          layer: ly,
-          visible: prevMeta.get(ly.layer_id)?.visible ?? true,
-          opacity: prevMeta.get(ly.layer_id)?.opacity ?? 0.88,
-          chunks: byId.get(ly.layer_id) ?? new Map(),
-        }));
+        const sortedRecords = [...layerRecords].sort((a, b) => {
+          const ia = prevOrder.indexOf(a.layer_id);
+          const ib = prevOrder.indexOf(b.layer_id);
+          if (ia !== -1 && ib !== -1) return ia - ib;
+          if (ia !== -1) return -1;
+          if (ib !== -1) return 1;
+          if (a.kind !== b.kind) return a.kind === "authored" ? -1 : 1;
+          return a.layer_id.localeCompare(b.layer_id);
+        });
+        return sortedRecords.map((ly) => {
+          const existing = prevMeta.get(ly.layer_id);
+          const defaultVisible = ly.kind === "authored" || ly.layer_id === "soil_moisture";
+          const defaultOpacity = ly.kind === "authored" ? 0.9 : 0.65;
+          return {
+            layer: ly,
+            visible: existing?.visible ?? defaultVisible,
+            opacity: existing?.opacity ?? defaultOpacity,
+            chunks: byId.get(ly.layer_id) ?? new Map(),
+          };
+        });
       });
 
       setActiveLayerId((prev) => {
@@ -191,6 +224,36 @@ export const App: React.FC = () => {
       await refreshWorldData(activeWorldId);
     }
   }, [activeWorldId, refreshWorldData]);
+
+  const singletonArchetypes = useMemo(() => {
+    const latestById = new Map<string, RegisteredArchetype>();
+    for (const a of archetypes) {
+      if (a.spec.kind !== "singleton") continue;
+      const cur = latestById.get(a.archetype_id);
+      if (!cur || a.archetype_version > cur.archetype_version) {
+        latestById.set(a.archetype_id, a);
+      }
+    }
+    return [...latestById.values()];
+  }, [archetypes]);
+
+  useEffect(() => {
+    if (singletonArchetypes.length > 0 && !selectedSingletonArchId) {
+      setSelectedSingletonArchId(singletonArchetypes[0].archetype_id);
+    }
+  }, [singletonArchetypes, selectedSingletonArchId]);
+
+  const activeSingletonArch = useMemo(
+    () => singletonArchetypes.find((a) => a.archetype_id === selectedSingletonArchId) ?? null,
+    [singletonArchetypes, selectedSingletonArchId],
+  );
+  const activeSingletonInstance = useMemo(
+    () =>
+      activeSingletonArch
+        ? (singletons.find((s) => s.archetype_id === activeSingletonArch.archetype_id) ?? null)
+        : null,
+    [singletons, activeSingletonArch],
+  );
 
   const spatialDirectArchetypes = useMemo(
     () =>
@@ -269,6 +332,7 @@ export const App: React.FC = () => {
     async (xM: number, yM: number) => {
       if (!activeWorldId) return;
       setInspectedPoint([xM, yM]);
+      setPointExplainTrace(null);
       try {
         const res = await api.inspectPoint(activeWorldId, xM, yM);
         setInspectionResult(res);
@@ -278,6 +342,25 @@ export const App: React.FC = () => {
     },
     [activeWorldId],
   );
+
+  const handleQuickRecalculate = async () => {
+    if (!activeWorldId) return;
+    try {
+      setRecalcBusy(true);
+      setErrorBanner(null);
+      await api.recalculateRules(activeWorldId, { only_dirty: true });
+      await refreshWorldData(activeWorldId);
+      if (inspectedPoint) {
+        setInspectionResult(
+          await api.inspectPoint(activeWorldId, inspectedPoint[0], inspectedPoint[1]),
+        );
+      }
+    } catch (err) {
+      setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRecalcBusy(false);
+    }
+  };
 
   const handleUndo = async () => {
     if (!activeWorldId) return;
@@ -403,7 +486,7 @@ export const App: React.FC = () => {
               ["world", "World"],
               ["catalog", `Catalog (${definitions.length})`],
               ["entities", `Entities (${instances.length})`],
-              ["rules", "Rules"],
+              ["rules", warnings.length > 0 ? `Rules (${warnings.length} ⚠)` : "Rules"],
               ["history", "History"],
               ["notes", `Notes (${notes.length})`],
             ] as Array<[StudioTab, string]>
@@ -420,6 +503,19 @@ export const App: React.FC = () => {
         </nav>
 
         <div className="topbar-group">
+          <button
+            type="button"
+            className={dirtyRuleCount > 0 ? "primary" : ""}
+            disabled={recalcBusy}
+            data-testid="topbar-recalculate-btn"
+            onClick={() => void handleQuickRecalculate()}
+          >
+            {recalcBusy
+              ? "Recalculating..."
+              : dirtyRuleCount > 0
+                ? `Recalculate (${dirtyRuleCount} dirty)`
+                : "Recalculate"}
+          </button>
           <span className="muted mono" data-testid="event-seq-badge">
             Events: {undoState?.last_event_seq ?? 0}
           </span>
@@ -751,15 +847,156 @@ export const App: React.FC = () => {
               </section>
             )}
 
+            {/* SKY, CALENDAR & REGIONAL CLIMATE FUNDAMENTALS */}
+            <section className="section-card" data-testid="world-fundamentals-card">
+              <div className="inline-row">
+                <h3 className="section-title" style={{ margin: 0 }}>
+                  Sky & Climate Fundamentals ({singletonArchetypes.length})
+                </h3>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button
+                    type="button"
+                    data-testid="world-yaml-drawer-btn"
+                    onClick={() => setShowYamlDrawer((v) => !v)}
+                  >
+                    + YAML
+                  </button>
+                  <button
+                    type="button"
+                    data-testid="toggle-fundamentals-btn"
+                    onClick={() => setShowFundamentals((v) => !v)}
+                  >
+                    {showFundamentals ? "Hide" : "Edit"}
+                  </button>
+                </div>
+              </div>
+              {showFundamentals && activeWorldId && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
+                  {singletonArchetypes.length === 0 ? (
+                    <p className="muted" style={{ margin: 0, fontSize: 12 }}>
+                      No <span className="mono">singleton</span> YAML archetypes registered yet.
+                      Click <strong>+ YAML</strong> to register sky/calendar or regional climate
+                      fundamentals.
+                    </p>
+                  ) : (
+                    <>
+                      <select
+                        data-testid="world-singleton-select"
+                        value={selectedSingletonArchId}
+                        onChange={(e) => setSelectedSingletonArchId(e.target.value)}
+                      >
+                        {singletonArchetypes.map((a) => (
+                          <option key={a.archetype_id} value={a.archetype_id}>
+                            {a.spec.display_name} ({a.archetype_id}@v{a.archetype_version})
+                          </option>
+                        ))}
+                      </select>
+
+                      {activeSingletonArch && (
+                        <ArchetypePropertyForm
+                          fields={activeSingletonArch.spec.instance_fields}
+                          initialProperties={activeSingletonInstance?.properties}
+                          allowProgressiveUnknown={true}
+                          submitLabel={`Save ${activeSingletonArch.spec.display_name}`}
+                          testIdPrefix="world-singleton"
+                          onSubmit={async (props) => {
+                            await api.upsertSingleton(
+                              activeWorldId,
+                              activeSingletonArch.archetype_id,
+                              {
+                                archetype_version: activeSingletonArch.archetype_version,
+                                properties: props,
+                              },
+                            );
+                            await refreshWorldData(activeWorldId);
+                          }}
+                          onPinProperty={
+                            activeSingletonInstance
+                              ? async (fieldName, val, unit) => {
+                                  await api.pinInstanceProperty(
+                                    activeWorldId,
+                                    activeSingletonInstance.instance_id,
+                                    fieldName,
+                                    val,
+                                    unit,
+                                  );
+                                  await refreshWorldData(activeWorldId);
+                                }
+                              : undefined
+                          }
+                          onUnpinProperty={
+                            activeSingletonInstance
+                              ? async (fieldName) => {
+                                  await api.unpinInstanceProperty(
+                                    activeWorldId,
+                                    activeSingletonInstance.instance_id,
+                                    fieldName,
+                                  );
+                                  await refreshWorldData(activeWorldId);
+                                }
+                              : undefined
+                          }
+                          onExplainProperty={async (fieldName) => {
+                            try {
+                              const tr = await api.explainTarget(activeWorldId, {
+                                target_kind: "singleton_field",
+                                instance_id: activeSingletonInstance?.instance_id,
+                                field_name: fieldName,
+                              });
+                              setPointExplainTrace(tr);
+                            } catch (err) {
+                              setErrorBanner(err instanceof Error ? err.message : String(err));
+                            }
+                          }}
+                        />
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </section>
+
             <section className="section-card">
-              <h3 className="section-title">Raster Layers ({layers.length})</h3>
-              {layers.map((ls) => (
-                <div key={ls.layer.layer_id} style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+              <h3 className="section-title">Layer Stack ({layers.length} Rasters + Vectors)</h3>
+              {/* Vector & Instance Layer Toggle + Opacity */}
+              <div className="property-card" style={{ padding: 6 }}>
+                <div className="inline-row">
+                  <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
+                    <input
+                      type="checkbox"
+                      checked={vectorsVisible}
+                      data-testid="toggle-vectors-layer"
+                      onChange={(e) => setVectorsVisible(e.target.checked)}
+                    />
+                    <span>Vectors & Placed Entities</span>
+                  </label>
+                  <span className="muted mono" style={{ fontSize: 10 }}>
+                    {instances.filter((i) => i.geometry !== null).length} feat
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={vectorsOpacity}
+                  onChange={(e) => setVectorsOpacity(Number(e.target.value))}
+                />
+              </div>
+
+              {layers.map((ls, idx) => (
+                <div
+                  key={ls.layer.layer_id}
+                  className="property-card"
+                  style={{ padding: 6, gap: 4 }}
+                  data-testid={`layer-item-${ls.layer.layer_id}`}
+                >
                   <div className="inline-row">
                     <label style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 12 }}>
                       <input
                         type="checkbox"
                         checked={ls.visible}
+                        data-testid={`layer-visible-${ls.layer.layer_id}`}
                         onChange={(e) =>
                           setLayers((prev) =>
                             prev.map((p) =>
@@ -772,26 +1009,66 @@ export const App: React.FC = () => {
                       />
                       <span>{ls.layer.name}</span>
                     </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: 4 }}>
+                      <span
+                        className={`badge ${ls.layer.kind === "derived" ? "badge-derived" : "badge-authored"}`}
+                      >
+                        {ls.layer.kind}
+                      </span>
+                      <button
+                        type="button"
+                        disabled={idx === 0}
+                        aria-label={`Move ${ls.layer.name} down`}
+                        onClick={() =>
+                          setLayers((prev) => {
+                            const copy = [...prev];
+                            [copy[idx - 1], copy[idx]] = [copy[idx], copy[idx - 1]];
+                            return copy;
+                          })
+                        }
+                        style={{ padding: "1px 5px", fontSize: 10 }}
+                      >
+                        ↑
+                      </button>
+                      <button
+                        type="button"
+                        disabled={idx === layers.length - 1}
+                        aria-label={`Move ${ls.layer.name} up`}
+                        onClick={() =>
+                          setLayers((prev) => {
+                            const copy = [...prev];
+                            [copy[idx], copy[idx + 1]] = [copy[idx + 1], copy[idx]];
+                            return copy;
+                          })
+                        }
+                        style={{ padding: "1px 5px", fontSize: 10 }}
+                      >
+                        ↓
+                      </button>
+                    </div>
+                  </div>
+                  <div className="inline-row">
+                    <input
+                      type="range"
+                      min={0}
+                      max={1}
+                      step={0.05}
+                      value={ls.opacity}
+                      style={{ flex: 1 }}
+                      onChange={(e) =>
+                        setLayers((prev) =>
+                          prev.map((p) =>
+                            p.layer.layer_id === ls.layer.layer_id
+                              ? { ...p, opacity: Number(e.target.value) }
+                              : p,
+                          ),
+                        )
+                      }
+                    />
                     <span className="muted mono" style={{ fontSize: 10 }}>
                       {ls.layer.cell_size_m}m | {ls.layer.si_unit}
                     </span>
                   </div>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={ls.opacity}
-                    onChange={(e) =>
-                      setLayers((prev) =>
-                        prev.map((p) =>
-                          p.layer.layer_id === ls.layer.layer_id
-                            ? { ...p, opacity: Number(e.target.value) }
-                            : p,
-                        ),
-                      )
-                    }
-                  />
                 </div>
               ))}
 
@@ -872,6 +1149,9 @@ export const App: React.FC = () => {
             layers={layers}
             activeLayerId={activeLayerId}
             instances={instances}
+            warnings={warnings}
+            vectorsVisible={vectorsVisible}
+            vectorsOpacity={vectorsOpacity}
             tool={tool}
             brushRadiusM={brushRadiusM}
             brushValue={brushValue}
@@ -982,26 +1262,175 @@ export const App: React.FC = () => {
                     {Object.keys(inspectionResult.rasters).length === 0 ? (
                       <span className="muted">No raster layers created.</span>
                     ) : (
-                      Object.values(inspectionResult.rasters).map((r) => (
-                        <div
-                          key={r.layer_id}
-                          className="inline-row"
-                          style={{ marginBottom: 6 }}
-                          data-testid={`inspect-raster-${r.layer_id}`}
-                        >
-                          <span>{r.name}</span>
-                          <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
-                            {r.value !== null && (
-                              <span className="mono">
-                                {r.value.toFixed(2)} {r.si_unit}
-                              </span>
+                      Object.values(inspectionResult.rasters).map((r) => {
+                        const layerMeta = layers.find((l) => l.layer.layer_id === r.layer_id)?.layer;
+                        const isDerivedLayer =
+                          layerMeta?.kind === "derived" || Boolean(r.producing_rule_id);
+                        const pinDraft = cellPinDrafts[r.layer_id] ?? "";
+
+                        return (
+                          <div
+                            key={r.layer_id}
+                            className="property-card"
+                            style={{ marginBottom: 6, padding: 8 }}
+                            data-testid={`inspect-raster-${r.layer_id}`}
+                          >
+                            <div className="inline-row">
+                              <span style={{ fontWeight: 500, fontSize: 12 }}>{r.name}</span>
+                              <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                                {r.value !== null && (
+                                  <span className="mono" style={{ fontSize: 12 }}>
+                                    {r.value.toFixed(3)} {r.si_unit}
+                                  </span>
+                                )}
+                                <span className={`badge badge-${r.epistemic_state}`}>
+                                  {r.epistemic_state}
+                                </span>
+                                {isDerivedLayer && activeWorldId && (
+                                  <button
+                                    type="button"
+                                    data-testid={`explain-raster-btn-${r.layer_id}`}
+                                    style={{ padding: "2px 6px", fontSize: 11 }}
+                                    onClick={async () => {
+                                      try {
+                                        setErrorBanner(null);
+                                        const tr = await api.explainTarget(activeWorldId, {
+                                          target_kind: "raster_point",
+                                          layer_id: r.layer_id,
+                                          x_m: inspectionResult.x_m,
+                                          y_m: inspectionResult.y_m,
+                                        });
+                                        setPointExplainTrace(tr);
+                                      } catch (err) {
+                                        setErrorBanner(
+                                          err instanceof Error ? err.message : String(err),
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    Explain
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {r.epistemic_state === "pinned" && r.simulated_value !== null && (
+                              <div
+                                className="muted mono"
+                                style={{ fontSize: 11 }}
+                                data-testid={`inspect-sim-val-${r.layer_id}`}
+                              >
+                                Underlying Simulated: {r.simulated_value.toFixed(3)} {r.si_unit}
+                              </div>
                             )}
-                            <span className={`badge badge-${r.epistemic_state}`}>
-                              {r.epistemic_state}
-                            </span>
+
+                            {isDerivedLayer && inspectionResult.is_chunk_active && activeWorldId && (
+                              <div className="inline-row" style={{ marginTop: 4, gap: 4 }}>
+                                <input
+                                  type="number"
+                                  step="any"
+                                  placeholder={`Pin cell (${r.si_unit})...`}
+                                  data-testid={`pin-cell-input-${r.layer_id}`}
+                                  value={pinDraft}
+                                  onChange={(e) =>
+                                    setCellPinDrafts((prev) => ({
+                                      ...prev,
+                                      [r.layer_id]: e.target.value,
+                                    }))
+                                  }
+                                  style={{ flex: 1, padding: "3px 6px", fontSize: 11 }}
+                                />
+                                <button
+                                  type="button"
+                                  data-testid={`pin-cell-btn-${r.layer_id}`}
+                                  style={{ padding: "3px 7px", fontSize: 11 }}
+                                  onClick={async () => {
+                                    const num = Number(pinDraft);
+                                    if (pinDraft.trim() === "" || !Number.isFinite(num)) {
+                                      setErrorBanner(`Enter a finite number to pin '${r.name}'.`);
+                                      return;
+                                    }
+                                    try {
+                                      setErrorBanner(null);
+                                      await api.pinRasterCell(activeWorldId, r.layer_id, {
+                                        x_m: inspectionResult.x_m,
+                                        y_m: inspectionResult.y_m,
+                                        pinned_value: num,
+                                      });
+                                      setCellPinDrafts((prev) => ({ ...prev, [r.layer_id]: "" }));
+                                      await refreshWorldData(activeWorldId);
+                                      setInspectionResult(
+                                        await api.inspectPoint(
+                                          activeWorldId,
+                                          inspectionResult.x_m,
+                                          inspectionResult.y_m,
+                                        ),
+                                      );
+                                      if (pointExplainTrace?.target.layer_id === r.layer_id) {
+                                        setPointExplainTrace(
+                                          await api.explainTarget(activeWorldId, {
+                                            target_kind: "raster_point",
+                                            layer_id: r.layer_id,
+                                            x_m: inspectionResult.x_m,
+                                            y_m: inspectionResult.y_m,
+                                          }),
+                                        );
+                                      }
+                                    } catch (err) {
+                                      setErrorBanner(
+                                        err instanceof Error ? err.message : String(err),
+                                      );
+                                    }
+                                  }}
+                                >
+                                  Pin
+                                </button>
+                                {r.epistemic_state === "pinned" && (
+                                  <button
+                                    type="button"
+                                    data-testid={`unpin-cell-btn-${r.layer_id}`}
+                                    style={{ padding: "3px 7px", fontSize: 11 }}
+                                    onClick={async () => {
+                                      try {
+                                        setErrorBanner(null);
+                                        await api.pinRasterCell(activeWorldId, r.layer_id, {
+                                          x_m: inspectionResult.x_m,
+                                          y_m: inspectionResult.y_m,
+                                          pinned_value: null,
+                                        });
+                                        await refreshWorldData(activeWorldId);
+                                        setInspectionResult(
+                                          await api.inspectPoint(
+                                            activeWorldId,
+                                            inspectionResult.x_m,
+                                            inspectionResult.y_m,
+                                          ),
+                                        );
+                                        if (pointExplainTrace?.target.layer_id === r.layer_id) {
+                                          setPointExplainTrace(
+                                            await api.explainTarget(activeWorldId, {
+                                              target_kind: "raster_point",
+                                              layer_id: r.layer_id,
+                                              x_m: inspectionResult.x_m,
+                                              y_m: inspectionResult.y_m,
+                                            }),
+                                          );
+                                        }
+                                      } catch (err) {
+                                        setErrorBanner(
+                                          err instanceof Error ? err.message : String(err),
+                                        );
+                                      }
+                                    }}
+                                  >
+                                    Unpin
+                                  </button>
+                                )}
+                              </div>
+                            )}
                           </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -1012,31 +1441,56 @@ export const App: React.FC = () => {
                     {inspectionResult.instances.length === 0 ? (
                       <span className="muted">None within 10 m.</span>
                     ) : (
-                      inspectionResult.instances.map((inst) => (
-                        <div key={inst.instance_id} className="property-card" style={{ marginBottom: 6 }}>
-                          <div className="inline-row">
-                            <button
-                              type="button"
-                              className="pill-link"
-                              onClick={() => {
-                                setFocusedEntityId(inst.instance_id);
-                                setActiveTab("entities");
-                              }}
-                            >
-                              {inst.name} →
-                            </button>
-                            <span className="muted mono">{inst.geometry?.geometry_type}</span>
+                      inspectionResult.instances.map((inst) => {
+                        const instWarn = warnings.find(
+                          (w) => w.target_kind === "instance" && w.target_id === inst.instance_id,
+                        );
+                        return (
+                          <div
+                            key={inst.instance_id}
+                            className="property-card"
+                            style={{ marginBottom: 6 }}
+                          >
+                            <div className="inline-row">
+                              <button
+                                type="button"
+                                className="pill-link"
+                                onClick={() => {
+                                  setFocusedEntityId(inst.instance_id);
+                                  setActiveTab("entities");
+                                }}
+                              >
+                                {inst.name} →
+                              </button>
+                              <span className="muted mono">{inst.geometry?.geometry_type}</span>
+                            </div>
+                            <div className="muted mono" style={{ fontSize: 11 }}>
+                              {inst.archetype_id} • dist: {inst.distance_m?.toFixed(2)} m
+                            </div>
+                            {instWarn && (
+                              <div
+                                className="badge badge-pinned"
+                                style={{ alignSelf: "flex-start" }}
+                                data-testid={`nearby-warning-${instWarn.code}`}
+                              >
+                                ⚠ {instWarn.code}
+                              </div>
+                            )}
                           </div>
-                          <div className="muted mono" style={{ fontSize: 11 }}>
-                            {inst.archetype_id} • dist: {inst.distance_m?.toFixed(2)} m
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
               )}
             </section>
+
+            {pointExplainTrace && (
+              <CausalExplanationPanel
+                trace={pointExplainTrace}
+                onClose={() => setPointExplainTrace(null)}
+              />
+            )}
           </aside>
         </div>
       )}
@@ -1067,6 +1521,7 @@ export const App: React.FC = () => {
           instances={instances}
           relationships={relationships}
           notes={notes}
+          warnings={warnings}
           initialSelectedInstanceId={focusedEntityId}
           onRefresh={refreshActive}
           onJumpToMap={(xM, yM) => {
@@ -1086,7 +1541,21 @@ export const App: React.FC = () => {
       )}
 
       {/* 4. RULES WORKSPACE */}
-      {activeTab === "rules" && activeWorldId && <RulesWorkspace worldId={activeWorldId} />}
+      {activeTab === "rules" && activeWorldId && (
+        <RulesWorkspace
+          worldId={activeWorldId}
+          onAfterRecalculate={refreshActive}
+          onJumpToMap={(xM, yM) => {
+            setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+            setActiveTab("world");
+            void handleInspectPoint(xM, yM);
+          }}
+          onJumpToEntity={(instId) => {
+            setFocusedEntityId(instId);
+            setActiveTab("entities");
+          }}
+        />
+      )}
 
       {/* 5. HISTORY WORKSPACE */}
       {activeTab === "history" && activeWorldId && (

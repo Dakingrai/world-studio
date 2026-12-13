@@ -10,6 +10,7 @@ interface ArchetypePropertyFormProps {
   onSubmit: (authoredPayload: Record<string, unknown>) => Promise<void>;
   onPinProperty?: (fieldName: string, pinnedValue: unknown, unit: string | null) => Promise<void>;
   onUnpinProperty?: (fieldName: string) => Promise<void>;
+  onExplainProperty?: (fieldName: string) => Promise<void> | void;
   extraHeaderFields?: React.ReactNode;
   testIdPrefix?: string;
 }
@@ -112,6 +113,7 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
   onSubmit,
   onPinProperty,
   onUnpinProperty,
+  onExplainProperty,
   extraHeaderFields,
   testIdPrefix = "prop",
 }) => {
@@ -340,13 +342,25 @@ export const ArchetypePropertyForm: React.FC<ArchetypePropertyFormProps> = ({
 
             {f.derived_by_rule ? (
               <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-                <div className="muted" style={{ fontSize: 11 }}>
-                  Derived by <span className="mono">{f.derived_by_rule}</span>:
+                <div className="inline-row">
+                  <div className="muted" style={{ fontSize: 11 }}>
+                    Derived by <span className="mono">{f.derived_by_rule}</span>:
+                  </div>
+                  {onExplainProperty && (
+                    <button
+                      type="button"
+                      data-testid={`${testIdPrefix}-explain-btn-${f.name}`}
+                      onClick={() => void onExplainProperty(f.name)}
+                      style={{ padding: "2px 7px", fontSize: 11 }}
+                    >
+                      Explain
+                    </button>
+                  )}
                 </div>
                 <div className="mono" style={{ fontSize: 12 }}>
                   Effective: {formatProvenanceReadout(f, pv?.value ?? null, activeUnit)}
                 </div>
-                {state === "pinned" && (
+                {(state === "pinned" || (pv?.simulated_value !== null && pv?.simulated_value !== undefined)) && (
                   <div className="muted mono" style={{ fontSize: 11 }}>
                     Simulated: {formatProvenanceReadout(f, pv?.simulated_value ?? null, activeUnit)}
                   </div>

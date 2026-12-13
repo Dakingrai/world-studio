@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { InstanceRecord, RasterLayerRecord } from "../api";
+import type { ConsistencyWarning, InstanceRecord, RasterLayerRecord } from "../api";
 import {
   type CameraState,
   chunkKey,
@@ -39,6 +39,9 @@ interface PlanarMapCanvasProps {
   layers: LayerRenderState[];
   activeLayerId: string | null;
   instances: InstanceRecord[];
+  warnings?: ConsistencyWarning[];
+  vectorsVisible?: boolean;
+  vectorsOpacity?: number;
   tool: MapTool;
   brushRadiusM: number;
   brushValue: number;
@@ -90,6 +93,53 @@ function elevationColor(val: number): [number, number, number] {
   ];
 }
 
+function rasterCellColor(layer: RasterLayerRecord, val: number): [number, number, number] {
+  if (layer.layer_id === "soil_moisture") {
+    const t = Math.max(0, Math.min(1, val));
+    if (t < 0.5) {
+      const k = t / 0.5;
+      return [
+        Math.round(166 - k * 110),
+        Math.round(118 + k * 48),
+        Math.round(62 + k * 96),
+      ];
+    }
+    const k = (t - 0.5) / 0.5;
+    return [
+      Math.round(56 - k * 34),
+      Math.round(166 - k * 32),
+      Math.round(158 + k * 72),
+    ];
+  }
+  if (layer.layer_id.startsWith("suitability__")) {
+    const t = Math.max(0, Math.min(1, val));
+    if (t < 0.35) {
+      const k = t / 0.35;
+      return [
+        Math.round(168 + k * 42),
+        Math.round(48 + k * 102),
+        Math.round(52 - k * 6),
+      ];
+    }
+    const k = (t - 0.35) / 0.65;
+    return [
+      Math.round(210 - k * 162),
+      Math.round(150 + k * 46),
+      Math.round(46 + k * 66),
+    ];
+  }
+  if (layer.layer_id === "growing_season_days" || layer.si_unit === "day") {
+    const maxDays = layer.value_max && layer.value_max > 0 ? layer.value_max : 365;
+    const t = Math.max(0, Math.min(1, val / maxDays));
+    return [
+      Math.round(52 + t * 176),
+      Math.round(86 + t * 102),
+      Math.round(132 - t * 68),
+    ];
+  }
+  return elevationColor(val);
+}
+
 function niceScaleMeters(ppm: number): number {
   const targetMeters = 110 / ppm;
   const steps = [1, 2, 5, 10, 20, 50, 100, 200, 250, 500, 1000, 2000, 5000];
@@ -105,6 +155,9 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
   layers,
   activeLayerId,
   instances,
+  warnings = [],
+  vectorsVisible = true,
+  vectorsOpacity = 1.0,
   tool,
   brushRadiusM,
   brushValue,
@@ -285,7 +338,7 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
               const idx = row * n + col;
               const pIdx = (imgY * n + col) * 4;
               if (tile.valid[idx] !== 0) {
-                const [r, g, b] = elevationColor(tile.values[idx]);
+                const [r, g, b] = rasterCellColor(layerState.layer, tile.values[idx]);
                 data[pIdx] = r;
                 data[pIdx + 1] = g;
                 data[pIdx + 2] = b;
@@ -347,61 +400,83 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
     ctx.fillText("(0, 0) m", ox + 7, oy - 7);
     ctx.restore();
 
-    // 6. Planar Vector & Point Instances
-    for (const inst of instances) {
-      if (!inst.geometry) continue;
-      const g = inst.geometry;
-      ctx.save();
-      if (g.geometry_type === "LineString") {
-        const pts = g.coordinates as Array<[number, number]>;
-        if (pts.length >= 2) {
-          ctx.strokeStyle = "#38bdf8";
-          ctx.lineWidth = 3;
-          ctx.lineCap = "round";
-          ctx.lineJoin = "round";
-          ctx.beginPath();
-          pts.forEach(([px, py], i) => {
-            const [sx, sy] = worldToScreen(px, py, camera, w, h);
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          });
-          ctx.stroke();
-          const [lx, ly] = worldToScreen(pts[0][0], pts[0][1], camera, w, h);
-          ctx.fillStyle = "#bae6fd";
-          ctx.font = "11px Inter, sans-serif";
-          ctx.fillText(inst.name, lx + 6, ly - 6);
-        }
-      } else if (g.geometry_type === "Polygon") {
-        const rings = g.coordinates as Array<Array<[number, number]>>;
-        if (rings.length > 0 && rings[0].length >= 4) {
-          ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
-          ctx.strokeStyle = "#38bdf8";
+    // 6. Planar Vector & Point Instances (+ Consistency Warning Halos)
+    const warningByInstanceId = new Map<string, ConsistencyWarning>();
+    for (const warn of warnings) {
+      if (warn.target_kind === "instance") {
+        warningByInstanceId.set(warn.target_id, warn);
+      }
+    }
+
+    if (vectorsVisible && vectorsOpacity > 0) {
+      for (const inst of instances) {
+        if (!inst.geometry) continue;
+        const g = inst.geometry;
+        const instWarn = warningByInstanceId.get(inst.instance_id);
+        ctx.save();
+        ctx.globalAlpha = vectorsOpacity;
+        if (g.geometry_type === "LineString") {
+          const pts = g.coordinates as Array<[number, number]>;
+          if (pts.length >= 2) {
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 3;
+            ctx.lineCap = "round";
+            ctx.lineJoin = "round";
+            ctx.beginPath();
+            pts.forEach(([px, py], i) => {
+              const [sx, sy] = worldToScreen(px, py, camera, w, h);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.stroke();
+            const [lx, ly] = worldToScreen(pts[0][0], pts[0][1], camera, w, h);
+            ctx.fillStyle = "#bae6fd";
+            ctx.font = "11px Inter, sans-serif";
+            ctx.fillText(inst.name, lx + 6, ly - 6);
+          }
+        } else if (g.geometry_type === "Polygon") {
+          const rings = g.coordinates as Array<Array<[number, number]>>;
+          if (rings.length > 0 && rings[0].length >= 4) {
+            ctx.fillStyle = "rgba(56, 189, 248, 0.22)";
+            ctx.strokeStyle = "#38bdf8";
+            ctx.lineWidth = 2;
+            ctx.beginPath();
+            rings[0].forEach(([px, py], i) => {
+              const [sx, sy] = worldToScreen(px, py, camera, w, h);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+          }
+        } else if (g.geometry_type === "Point") {
+          const [px, py] = g.coordinates as [number, number];
+          const [sx, sy] = worldToScreen(px, py, camera, w, h);
+          if (instWarn) {
+            ctx.strokeStyle = instWarn.code === "UNCHARTED_LOCATION" ? "#fbbf24" : "#f87171";
+            ctx.lineWidth = 2.2;
+            ctx.beginPath();
+            ctx.arc(sx, sy, 10.5, 0, Math.PI * 2);
+            ctx.stroke();
+          }
+          ctx.fillStyle = instWarn
+            ? instWarn.code === "UNCHARTED_LOCATION"
+              ? "#fbbf24"
+              : "#f87171"
+            : "#68d391";
+          ctx.strokeStyle = "#0b0f14";
           ctx.lineWidth = 2;
           ctx.beginPath();
-          rings[0].forEach(([px, py], i) => {
-            const [sx, sy] = worldToScreen(px, py, camera, w, h);
-            if (i === 0) ctx.moveTo(sx, sy);
-            else ctx.lineTo(sx, sy);
-          });
-          ctx.closePath();
+          ctx.arc(sx, sy, 5.5, 0, Math.PI * 2);
           ctx.fill();
           ctx.stroke();
+          ctx.fillStyle = instWarn ? "#fde68a" : "#e6fffa";
+          ctx.font = "11px Inter, sans-serif";
+          ctx.fillText(instWarn ? `⚠ ${inst.name}` : inst.name, sx + 12, sy + 4);
         }
-      } else if (g.geometry_type === "Point") {
-        const [px, py] = g.coordinates as [number, number];
-        const [sx, sy] = worldToScreen(px, py, camera, w, h);
-        ctx.fillStyle = "#68d391";
-        ctx.strokeStyle = "#0b0f14";
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(sx, sy, 5.5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
-        ctx.fillStyle = "#e6fffa";
-        ctx.font = "11px Inter, sans-serif";
-        ctx.fillText(inst.name, sx + 8, sy + 4);
+        ctx.restore();
       }
-      ctx.restore();
     }
 
     // 7. Draft vector vertices preview
