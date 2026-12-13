@@ -16,17 +16,32 @@ from pydantic import BaseModel, ConfigDict, Field
 from world_studio.core.commands.bus import CommandBus
 from world_studio.core.commands.models import (
     ActivateChunksCommand,
+    BranchWorldFromSnapshotCommand,
+    ConfigureClockCommand,
     CreateDefinitionCommand,
     CreateInstanceCommand,
     CreateRasterLayerCommand,
+    CreateRelationshipCommand,
+    CreateSnapshotCommand,
     CreateWorldCommand,
     DeleteInstanceCommand,
+    DeleteNoteCommand,
+    DeleteRelationshipCommand,
+    MigrateInstanceDefinitionCommand,
+    PinInstancePropertyCommand,
     RasterChunkInput,
     RasterPatchCommand,
     RedoCommand,
     RegisterArchetypeCommand,
+    RestoreSnapshotCommand,
+    SetDefinitionArchivalCommand,
+    StepClockCommand,
     UndoCommand,
+    UnpinInstancePropertyCommand,
+    UpdateDefinitionCommand,
     UpdateInstanceCommand,
+    UpdateRuleConfigCommand,
+    UpsertNoteCommand,
     UpsertSingletonInstanceCommand,
 )
 from world_studio.core.errors import (
@@ -36,9 +51,14 @@ from world_studio.core.errors import (
     WorldStudioError,
 )
 from world_studio.core.types import PlanarGeometry
+from world_studio.persistence.canonical_hash import (
+    compute_canonical_world_hash,
+    compute_current_state_hash,
+)
 from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.persistence.schema import initialize_database
+from world_studio.schemas_entities.models import NoteAttachment
 from world_studio.spatial.brush import compute_brush_stroke_patch
 from world_studio.spatial.coords import BBox
 
@@ -52,6 +72,17 @@ class CreateWorldRequest(BaseModel):
     chunk_size_m: float = 256.0
     prng_seed: int = 1
     seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+
+
+class StepClockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticks: int = Field(default=1, ge=1)
+
+
+class ConfigureClockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seconds_per_tick: float | None = Field(default=None, gt=0.0)
+    is_paused: bool | None = None
 
 
 class RegisterArchetypeRequest(BaseModel):
@@ -68,6 +99,19 @@ class CreateDefinitionRequest(BaseModel):
     name: str = Field(min_length=1)
     slug: str | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class UpdateDefinitionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    archetype_version: int | None = None
+    name: str | None = None
+    slug: str | None = None
+    properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class SetDefinitionArchivalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    is_archived: bool
 
 
 class CreateInstanceRequest(BaseModel):
@@ -90,11 +134,70 @@ class UpdateInstanceRequest(BaseModel):
     clear_geometry: bool = False
 
 
+class MigrateInstanceRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target_definition_version: int = Field(ge=1)
+
+
+class PinPropertyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field_name: str = Field(min_length=1)
+    pinned_value: Any
+    input_unit: str | None = None
+
+
+class UnpinPropertyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    field_name: str = Field(min_length=1)
+
+
 class UpsertSingletonRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     archetype_version: int | None = None
     name: str | None = None
     properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateRelationshipRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    relationship_id: str | None = None
+    rel_type: str = Field(min_length=1)
+    source_kind: Literal["world", "definition", "instance", "rule"]
+    source_id: str
+    target_kind: Literal["world", "definition", "instance", "rule"]
+    target_id: str
+    properties: dict[str, Any] = Field(default_factory=dict)
+
+
+class UpsertNoteRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    note_id: str | None = None
+    title: str = Field(min_length=1)
+    body_md: str = ""
+    tags: list[str] = Field(default_factory=list)
+    attachments: list[NoteAttachment] = Field(default_factory=list)
+
+
+class UpdateRuleConfigRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rule_version: str = "1.0.0"
+    enabled: bool = True
+    parameters: dict[str, Any] = Field(default_factory=dict)
+
+
+class CreateSnapshotRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    snapshot_id: str | None = None
+    label: str = Field(min_length=1)
+    description: str = ""
+
+
+class BranchWorldRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    new_world_id: str | None = None
+    new_world_name: str = Field(min_length=1)
+    description: str = ""
+    prng_seed: int | None = None
 
 
 class ActivateChunksRequest(BaseModel):
@@ -203,7 +306,7 @@ def create_app(
     def get_health() -> dict[str, str]:
         return {"status": "ok"}
 
-    # --- Worlds ---
+    # --- Worlds & Clock ---
     @app.get("/api/worlds")
     def list_worlds() -> list[dict[str, Any]]:
         return [w.model_dump(mode="json") for w in repo.list_worlds()]
@@ -235,7 +338,40 @@ def create_app(
             "undo_state": undo.model_dump(mode="json"),
         }
 
-    # --- Archetypes & Definitions ---
+    @app.get("/api/worlds/{world_id}/hash")
+    def get_world_hashes(world_id: str) -> dict[str, Any]:
+        digest = compute_canonical_world_hash(repo, world_id)
+        current_sha = compute_current_state_hash(repo, world_id)
+        return {
+            "world_id": world_id,
+            "current_state_sha256": current_sha,
+            "canonical_root_sha256": digest.canonical_root_sha256,
+            "section_hashes": digest.section_hashes,
+        }
+
+    @app.post("/api/worlds/{world_id}/clock/step")
+    def step_world_clock(world_id: str, body: StepClockRequest) -> dict[str, Any]:
+        bus.execute(StepClockCommand(world_id=world_id, ticks=body.ticks))
+        return {
+            "clock": repo.get_world_clock(world_id).model_dump(mode="json"),
+            "calendar": repo.get_calendar_readout(world_id).model_dump(mode="json"),
+        }
+
+    @app.patch("/api/worlds/{world_id}/clock")
+    def configure_world_clock(world_id: str, body: ConfigureClockRequest) -> dict[str, Any]:
+        bus.execute(
+            ConfigureClockCommand(
+                world_id=world_id,
+                seconds_per_tick=body.seconds_per_tick,
+                is_paused=body.is_paused,
+            )
+        )
+        return {
+            "clock": repo.get_world_clock(world_id).model_dump(mode="json"),
+            "calendar": repo.get_calendar_readout(world_id).model_dump(mode="json"),
+        }
+
+    # --- Archetypes & Definitions (Catalog) ---
     @app.get("/api/worlds/{world_id}/archetypes")
     def list_archetypes(world_id: str) -> list[dict[str, Any]]:
         repo.get_world(world_id)
@@ -254,13 +390,24 @@ def create_app(
             world_id, str(res.data["archetype_id"]), int(res.data["archetype_version"])
         ).model_dump(mode="json")
 
+    def _enrich_definition(world_id: str, d_dict: dict[str, Any]) -> dict[str, Any]:
+        def_id = str(d_dict["definition_id"])
+        def_ver = int(d_dict["definition_version"])
+        try:
+            st = repo.get_definition_status(world_id, def_id, def_ver)
+            is_archived = st.is_archived
+        except NotFoundError:
+            is_archived = False
+        bound_count = len(
+            repo.list_instances(world_id, definition_id=def_id, definition_version=def_ver)
+        )
+        return {**d_dict, "is_archived": is_archived, "bound_instance_count": bound_count}
+
     @app.get("/api/worlds/{world_id}/definitions")
     def list_definitions(world_id: str, include_archived: bool = False) -> list[dict[str, Any]]:
         repo.get_world(world_id)
-        return [
-            d.model_dump(mode="json")
-            for d in repo.list_definitions(world_id, include_archived=include_archived)
-        ]
+        defs = repo.list_definitions(world_id, include_archived=include_archived)
+        return [_enrich_definition(world_id, d.model_dump(mode="json")) for d in defs]
 
     @app.post("/api/worlds/{world_id}/definitions", status_code=201)
     def create_definition(world_id: str, body: CreateDefinitionRequest) -> dict[str, Any]:
@@ -275,15 +422,75 @@ def create_app(
                 properties=body.properties,
             )
         )
-        return repo.get_definition(
+        d = repo.get_definition(
             world_id, str(res.data["definition_id"]), int(res.data["definition_version"])
-        ).model_dump(mode="json")
+        )
+        return _enrich_definition(world_id, d.model_dump(mode="json"))
 
-    # --- Instances & Singleton Fundamentals ---
+    @app.post("/api/worlds/{world_id}/definitions/{definition_id}/versions", status_code=201)
+    def update_definition_new_version(
+        world_id: str, definition_id: str, body: UpdateDefinitionRequest
+    ) -> dict[str, Any]:
+        res = bus.execute(
+            UpdateDefinitionCommand(
+                world_id=world_id,
+                definition_id=definition_id,
+                archetype_version=body.archetype_version,
+                name=body.name,
+                slug=body.slug,
+                properties=body.properties,
+            )
+        )
+        d = repo.get_definition(world_id, definition_id, int(res.data["definition_version"]))
+        return _enrich_definition(world_id, d.model_dump(mode="json"))
+
+    @app.patch("/api/worlds/{world_id}/definitions/{definition_id}/versions/{version}/archival")
+    def set_definition_archival(
+        world_id: str,
+        definition_id: str,
+        version: int,
+        body: SetDefinitionArchivalRequest,
+    ) -> dict[str, Any]:
+        bus.execute(
+            SetDefinitionArchivalCommand(
+                world_id=world_id,
+                definition_id=definition_id,
+                definition_version=version,
+                is_archived=body.is_archived,
+            )
+        )
+        d = repo.get_definition(world_id, definition_id, version)
+        return _enrich_definition(world_id, d.model_dump(mode="json"))
+
+    # --- Instances, Singletons, Migration & Pinning ---
+    @app.get("/api/worlds/{world_id}/singletons")
+    def list_singletons(world_id: str) -> list[dict[str, Any]]:
+        repo.get_world(world_id)
+        return [
+            i.model_dump(mode="json") for i in repo.list_instances(world_id, only_singletons=True)
+        ]
+
+    @app.put("/api/worlds/{world_id}/singletons/{archetype_id}")
+    def upsert_singleton(
+        world_id: str, archetype_id: str, body: UpsertSingletonRequest
+    ) -> dict[str, Any]:
+        res = bus.execute(
+            UpsertSingletonInstanceCommand(
+                world_id=world_id,
+                archetype_id=archetype_id,
+                archetype_version=body.archetype_version,
+                name=body.name,
+                properties=body.properties,
+            )
+        )
+        return repo.get_instance(world_id, str(res.data["instance_id"])).model_dump(mode="json")
+
     @app.get("/api/worlds/{world_id}/instances")
     def list_instances(
         world_id: str,
         archetype_id: str | None = None,
+        definition_id: str | None = None,
+        definition_version: int | None = None,
         min_x: float | None = None,
         min_y: float | None = None,
         max_x: float | None = None,
@@ -298,8 +505,17 @@ def create_app(
                 world_id, BBox(min_x, min_y, max_x, max_y), archetype_id=archetype_id
             )
         else:
-            items = repo.list_instances(world_id, archetype_id=archetype_id)
+            items = repo.list_instances(
+                world_id,
+                archetype_id=archetype_id,
+                definition_id=definition_id,
+                definition_version=definition_version,
+            )
         return [i.model_dump(mode="json") for i in items]
+
+    @app.get("/api/worlds/{world_id}/instances/{instance_id}")
+    def get_instance(world_id: str, instance_id: str) -> dict[str, Any]:
+        return repo.get_instance(world_id, instance_id).model_dump(mode="json")
 
     @app.post("/api/worlds/{world_id}/instances", status_code=201)
     def create_instance(world_id: str, body: CreateInstanceRequest) -> dict[str, Any]:
@@ -339,20 +555,138 @@ def create_app(
         res = bus.execute(DeleteInstanceCommand(world_id=world_id, instance_id=instance_id))
         return res.model_dump(mode="json")
 
-    @app.put("/api/worlds/{world_id}/singletons/{archetype_id}")
-    def upsert_singleton(
-        world_id: str, archetype_id: str, body: UpsertSingletonRequest
+    @app.post("/api/worlds/{world_id}/instances/{instance_id}/migrate")
+    def migrate_instance(
+        world_id: str, instance_id: str, body: MigrateInstanceRequest
     ) -> dict[str, Any]:
-        res = bus.execute(
-            UpsertSingletonInstanceCommand(
+        bus.execute(
+            MigrateInstanceDefinitionCommand(
                 world_id=world_id,
-                archetype_id=archetype_id,
-                archetype_version=body.archetype_version,
-                name=body.name,
+                instance_id=instance_id,
+                target_definition_version=body.target_definition_version,
+            )
+        )
+        return repo.get_instance(world_id, instance_id).model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/instances/{instance_id}/pin")
+    def pin_instance_property(
+        world_id: str, instance_id: str, body: PinPropertyRequest
+    ) -> dict[str, Any]:
+        bus.execute(
+            PinInstancePropertyCommand(
+                world_id=world_id,
+                instance_id=instance_id,
+                field_name=body.field_name,
+                pinned_value=body.pinned_value,
+                input_unit=body.input_unit,
+            )
+        )
+        return repo.get_instance(world_id, instance_id).model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/instances/{instance_id}/unpin")
+    def unpin_instance_property(
+        world_id: str, instance_id: str, body: UnpinPropertyRequest
+    ) -> dict[str, Any]:
+        bus.execute(
+            UnpinInstancePropertyCommand(
+                world_id=world_id,
+                instance_id=instance_id,
+                field_name=body.field_name,
+            )
+        )
+        return repo.get_instance(world_id, instance_id).model_dump(mode="json")
+
+    # --- Navigable Relationships ---
+    @app.get("/api/worlds/{world_id}/relationships")
+    def list_relationships(world_id: str) -> list[dict[str, Any]]:
+        repo.get_world(world_id)
+        return [r.model_dump(mode="json") for r in repo.list_relationships(world_id)]
+
+    @app.post("/api/worlds/{world_id}/relationships", status_code=201)
+    def create_relationship(world_id: str, body: CreateRelationshipRequest) -> dict[str, Any]:
+        res = bus.execute(
+            CreateRelationshipCommand(
+                world_id=world_id,
+                relationship_id=body.relationship_id,
+                rel_type=body.rel_type,
+                source_kind=body.source_kind,
+                source_id=body.source_id,
+                target_kind=body.target_kind,
+                target_id=body.target_id,
                 properties=body.properties,
             )
         )
-        return repo.get_instance(world_id, str(res.data["instance_id"])).model_dump(mode="json")
+        return repo.get_relationship(world_id, str(res.data["relationship_id"])).model_dump(
+            mode="json"
+        )
+
+    @app.delete("/api/worlds/{world_id}/relationships/{relationship_id}")
+    def delete_relationship(world_id: str, relationship_id: str) -> dict[str, Any]:
+        res = bus.execute(
+            DeleteRelationshipCommand(world_id=world_id, relationship_id=relationship_id)
+        )
+        return res.model_dump(mode="json")
+
+    # --- Markdown Notes & References ---
+    @app.get("/api/worlds/{world_id}/notes")
+    def list_notes(
+        world_id: str,
+        tag: str | None = None,
+        target_kind: str | None = None,
+        target_id: str | None = None,
+    ) -> list[dict[str, Any]]:
+        repo.get_world(world_id)
+        return [
+            n.model_dump(mode="json")
+            for n in repo.list_notes(
+                world_id, tag=tag, target_kind=target_kind, target_id=target_id
+            )
+        ]
+
+    @app.post("/api/worlds/{world_id}/notes", status_code=201)
+    def create_or_update_note(world_id: str, body: UpsertNoteRequest) -> dict[str, Any]:
+        res = bus.execute(
+            UpsertNoteCommand(
+                world_id=world_id,
+                note_id=body.note_id,
+                title=body.title,
+                body_md=body.body_md,
+                tags=body.tags,
+                attachments=body.attachments,
+            )
+        )
+        return repo.get_note(world_id, str(res.data["note_id"])).model_dump(mode="json")
+
+    @app.delete("/api/worlds/{world_id}/notes/{note_id}")
+    def delete_note(world_id: str, note_id: str) -> dict[str, Any]:
+        res = bus.execute(DeleteNoteCommand(world_id=world_id, note_id=note_id))
+        return res.model_dump(mode="json")
+
+    # --- Rules & Consistency Warnings ---
+    @app.get("/api/worlds/{world_id}/rules")
+    def list_rules_and_configs(world_id: str) -> dict[str, Any]:
+        repo.get_world(world_id)
+        return {
+            "registered_plugins": [],  # Populated by RuleRegistry in Milestone 2
+            "rule_configs": [rc.model_dump(mode="json") for rc in repo.list_rule_configs(world_id)],
+            "warnings": repo.list_consistency_warnings(world_id),
+        }
+
+    @app.put("/api/worlds/{world_id}/rules/{rule_id}/config")
+    def update_rule_config(
+        world_id: str, rule_id: str, body: UpdateRuleConfigRequest
+    ) -> dict[str, Any]:
+        bus.execute(
+            UpdateRuleConfigCommand(
+                world_id=world_id,
+                rule_id=rule_id,
+                rule_version=body.rule_version,
+                enabled=body.enabled,
+                parameters=body.parameters,
+            )
+        )
+        configs = {rc.rule_id: rc for rc in repo.list_rule_configs(world_id)}
+        return configs[rule_id].model_dump(mode="json")
 
     # --- Spatial: Chunks, Layers, Brush Patches & Point Inspection ---
     @app.get("/api/worlds/{world_id}/spatial/chunks")
@@ -493,13 +827,20 @@ def create_app(
     ) -> dict[str, Any]:
         return repo.inspect_point(world_id, x_m, y_m, hit_radius_m=hit_radius_m)
 
-    # --- History & Non-Destructive Undo/Redo ---
+    # --- History, Non-Destructive Undo/Redo, Snapshots & Branching ---
     @app.get("/api/worlds/{world_id}/history")
-    def get_history(world_id: str) -> dict[str, Any]:
+    def get_history(
+        world_id: str,
+        actor_kind: Literal["author", "simulation", "system"] | None = None,
+    ) -> dict[str, Any]:
         repo.get_world(world_id)
+        events = repo.list_events(world_id)
+        if actor_kind is not None:
+            events = [e for e in events if e.actor_kind == actor_kind]
         return {
             "undo_state": repo.get_undo_state(world_id).model_dump(mode="json"),
-            "events": [e.model_dump(mode="json") for e in repo.list_events(world_id)],
+            "current_state_sha256": compute_current_state_hash(repo, world_id),
+            "events": [e.model_dump(mode="json") for e in events],
         }
 
     @app.post("/api/worlds/{world_id}/history/undo")
@@ -511,6 +852,64 @@ def create_app(
     def redo_last(world_id: str) -> dict[str, Any]:
         res = bus.execute(RedoCommand(world_id=world_id))
         return res.model_dump(mode="json")
+
+    @app.get("/api/worlds/{world_id}/snapshots")
+    def list_snapshots(world_id: str) -> list[dict[str, Any]]:
+        repo.get_world(world_id)
+        return [
+            {
+                "snapshot_id": s.snapshot_id,
+                "label": s.label,
+                "description": s.description,
+                "event_seq": s.event_seq,
+                "world_tick": s.world_tick,
+                "canonical_root_sha256": s.canonical_root_sha256,
+                "created_at": s.created_at,
+            }
+            for s in repo.list_snapshots(world_id)
+        ]
+
+    @app.post("/api/worlds/{world_id}/snapshots", status_code=201)
+    def create_snapshot(world_id: str, body: CreateSnapshotRequest) -> dict[str, Any]:
+        res = bus.execute(
+            CreateSnapshotCommand(
+                world_id=world_id,
+                snapshot_id=body.snapshot_id,
+                label=body.label,
+                description=body.description,
+            )
+        )
+        s = repo.get_snapshot(world_id, str(res.data["snapshot_id"]))
+        return {
+            "snapshot_id": s.snapshot_id,
+            "label": s.label,
+            "description": s.description,
+            "event_seq": s.event_seq,
+            "world_tick": s.world_tick,
+            "canonical_root_sha256": s.canonical_root_sha256,
+            "created_at": s.created_at,
+        }
+
+    @app.post("/api/worlds/{world_id}/snapshots/{snapshot_id}/restore")
+    def restore_snapshot(world_id: str, snapshot_id: str) -> dict[str, Any]:
+        res = bus.execute(RestoreSnapshotCommand(world_id=world_id, snapshot_id=snapshot_id))
+        return res.model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/snapshots/{snapshot_id}/branch", status_code=201)
+    def branch_world_from_snapshot(
+        world_id: str, snapshot_id: str, body: BranchWorldRequest
+    ) -> dict[str, Any]:
+        res = bus.execute(
+            BranchWorldFromSnapshotCommand(
+                source_world_id=world_id,
+                snapshot_id=snapshot_id,
+                new_world_id=body.new_world_id,
+                new_world_name=body.new_world_name,
+                description=body.description,
+                prng_seed=body.prng_seed,
+            )
+        )
+        return repo.get_world(res.world_id).model_dump(mode="json")
 
     dist_dir = Path(__file__).resolve().parents[3] / "studio-web" / "dist"
     if dist_dir.is_dir():

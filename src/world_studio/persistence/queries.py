@@ -946,6 +946,30 @@ class ReadRepository:
                 for r in rows
             ]
 
+    def list_consistency_warnings(self, world_id: str) -> list[dict[str, Any]]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT * FROM consistency_warnings WHERE world_id = ? ORDER BY warning_id",
+                (world_id,),
+            ).fetchall()
+            return [
+                {
+                    "world_id": r["world_id"],
+                    "warning_id": r["warning_id"],
+                    "rule_id": r["rule_id"],
+                    "severity": r["severity"],
+                    "target_kind": r["target_kind"],
+                    "target_id": r["target_id"],
+                    "x_m": r["x_m"],
+                    "y_m": r["y_m"],
+                    "code": r["code"],
+                    "message": r["message"],
+                    "details": json.loads(r["details_json"]),
+                    "computed_at_event_seq": int(r["computed_at_event_seq"]),
+                }
+                for r in rows
+            ]
+
     # --- Events, Undo & Snapshots ---
     def list_events(self, world_id: str) -> list[EventRecord]:
         with self._conn() as conn:
