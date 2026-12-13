@@ -136,8 +136,38 @@ class RasterStrokeRequest(BaseModel):
     paint_value: float | None = None
 
 
-def create_app(db_path: Path | str | None = None) -> FastAPI:
+DEFAULT_STUDIO_CORS_ORIGINS: tuple[str, ...] = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+)
+
+
+def _resolve_cors_origins(cors_origins: list[str] | None) -> list[str]:
+    if cors_origins is not None:
+        origins = [o.strip() for o in cors_origins if o.strip()]
+    else:
+        env_raw = os.environ.get("WORLD_STUDIO_CORS_ORIGINS", "").strip()
+        origins = (
+            [o.strip() for o in env_raw.split(",") if o.strip()]
+            if env_raw
+            else list(DEFAULT_STUDIO_CORS_ORIGINS)
+        )
+    if "*" in origins:
+        raise ValidationError(
+            "Wildcard '*' CORS origin is forbidden on local World Studio API; specify explicit studio origins"
+        )
+    return origins
+
+
+def create_app(
+    db_path: Path | str | None = None,
+    *,
+    cors_origins: list[str] | None = None,
+) -> FastAPI:
     """Create the World Studio FastAPI application backed by an empty-initialized SQLite store."""
+    resolved_origins = _resolve_cors_origins(cors_origins)
     resolved_path = Path(
         db_path or os.environ.get("WORLD_STUDIO_DB_PATH", "data/workspace.sqlite3")
     )
@@ -149,9 +179,9 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     app = FastAPI(title="World Studio API", version="0.1.0")
     app.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_origins=resolved_origins,
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
     )
 
     @app.exception_handler(WorldStudioError)

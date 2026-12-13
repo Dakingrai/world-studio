@@ -158,3 +158,28 @@ def test_empty_workspace_and_full_m1b_spatial_http_loop(tmp_path: Path) -> None:
     r_redo = client.post(f"/api/worlds/{world_id}/history/redo")
     assert r_redo.status_code == 200
     assert len(client.get(f"/api/worlds/{world_id}/instances").json()) == 1
+
+
+def test_cors_restricted_to_studio_dev_origins(tmp_path: Path) -> None:
+    app = create_app(db_path=tmp_path / "cors_test.sqlite")
+    client = TestClient(app)
+
+    # Studio Vite dev origin is explicitly permitted
+    ok_res = client.get("/api/worlds", headers={"Origin": "http://localhost:5173"})
+    assert ok_res.status_code == 200
+    assert ok_res.headers.get("access-control-allow-origin") == "http://localhost:5173"
+
+    ok_127 = client.get("/api/worlds", headers={"Origin": "http://127.0.0.1:5173"})
+    assert ok_127.headers.get("access-control-allow-origin") == "http://127.0.0.1:5173"
+
+    # Untrusted external origin MUST NOT receive access-control-allow-origin
+    blocked = client.get("/api/worlds", headers={"Origin": "https://malicious.example.com"})
+    assert "access-control-allow-origin" not in blocked.headers
+
+    # Wildcard "*" in cors_origins is explicitly rejected
+    import pytest
+
+    from world_studio.core.errors import ValidationError
+
+    with pytest.raises(ValidationError, match="Wildcard"):
+        create_app(db_path=tmp_path / "cors_bad.sqlite", cors_origins=["*"])
