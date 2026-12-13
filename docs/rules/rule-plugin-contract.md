@@ -32,11 +32,13 @@ class ParameterSpec(BaseModel):
 
     name: str
     label: str
-    si_unit: str
+    param_type: Literal["float", "int", "bool", "enum"] = "float"
+    default: bool | int | float | str
+    si_unit: str | None = None
     display_unit: str | None = None
-    default: float
     min_value: float | None = None
     max_value: float | None = None
+    enum_values: list[str] | None = None
     description: str = ""
 
 class InputRef(BaseModel):

@@ -7,7 +7,11 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from world_studio.core.types import PlanarGeometry, ProvenanceValue
-from world_studio.schemas_entities.models import NoteAttachment, RuleExecutionSnapshot
+from world_studio.schemas_entities.models import (
+    NoteAttachment,
+    RuleExecutionSnapshot,
+    RuleParameterSpec,
+)
 
 
 class BaseCommand(BaseModel):
@@ -272,7 +276,8 @@ class UpdateRuleConfigCommand(BaseCommand):
     rule_id: str
     rule_version: str
     enabled: bool = True
-    parameters: dict[str, float] = Field(default_factory=dict)
+    parameters: dict[str, Any] = Field(default_factory=dict)
+    parameter_specs: list[RuleParameterSpec] | None = None
 
 
 class RecordSimulationEventCommand(BaseCommand):

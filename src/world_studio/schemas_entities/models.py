@@ -5,7 +5,16 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    model_validator,
+)
 
 from world_studio.core.types import GeometryType, PlanarGeometry, ProvenanceValue
 from world_studio.schemas_entities.units import is_canonical_si_unit, is_compatible_unit
@@ -253,6 +262,82 @@ class RasterLayerRecord(BaseModel):
     created_event_seq: int
 
 
+RuleParameterValue = StrictBool | StrictInt | StrictFloat | StrictStr
+
+
+class RuleParameterType(StrEnum):
+    FLOAT = "float"
+    INT = "int"
+    BOOL = "bool"
+    ENUM = "enum"
+
+
+class RuleParameterSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    label: str
+    param_type: RuleParameterType = RuleParameterType.FLOAT
+    default: bool | int | float | str
+    si_unit: str | None = None
+    display_unit: str | None = None
+    min_value: float | None = None
+    max_value: float | None = None
+    enum_values: list[str] | None = None
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _validate_param_spec(self) -> RuleParameterSpec:
+        if self.si_unit is not None:
+            if self.param_type in (RuleParameterType.BOOL, RuleParameterType.ENUM):
+                raise ValueError(
+                    f"Rule parameter '{self.name}' of type '{self.param_type}' cannot declare si_unit"
+                )
+            if not is_canonical_si_unit(self.si_unit):
+                raise ValueError(
+                    f"Rule parameter '{self.name}' si_unit '{self.si_unit}' is not a canonical SI unit"
+                )
+        if self.display_unit is not None and (
+            self.si_unit is None or not is_compatible_unit(self.display_unit, self.si_unit)
+        ):
+            raise ValueError(
+                f"Rule parameter '{self.name}' display_unit '{self.display_unit}' is incompatible with '{self.si_unit}'"
+            )
+        if (
+            self.min_value is not None
+            and self.max_value is not None
+            and self.min_value > self.max_value
+        ):
+            raise ValueError(f"Rule parameter '{self.name}' min_value > max_value")
+
+        if self.param_type == RuleParameterType.BOOL:
+            if not isinstance(self.default, bool):
+                raise ValueError(f"Bool parameter '{self.name}' default must be bool")
+        elif self.param_type == RuleParameterType.INT:
+            if isinstance(self.default, bool) or not isinstance(self.default, int):
+                raise ValueError(f"Int parameter '{self.name}' default must be int")
+            if self.min_value is not None and self.default < self.min_value:
+                raise ValueError(f"Parameter '{self.name}' default below min_value")
+            if self.max_value is not None and self.default > self.max_value:
+                raise ValueError(f"Parameter '{self.name}' default above max_value")
+        elif self.param_type == RuleParameterType.FLOAT:
+            if isinstance(self.default, bool) or not isinstance(self.default, (int, float)):
+                raise ValueError(f"Float parameter '{self.name}' default must be numeric")
+            fdef = float(self.default)
+            if self.min_value is not None and fdef < self.min_value:
+                raise ValueError(f"Parameter '{self.name}' default below min_value")
+            if self.max_value is not None and fdef > self.max_value:
+                raise ValueError(f"Parameter '{self.name}' default above max_value")
+        elif self.param_type == RuleParameterType.ENUM:
+            if not self.enum_values:
+                raise ValueError(f"Enum parameter '{self.name}' requires non-empty enum_values")
+            if not isinstance(self.default, str) or self.default not in self.enum_values:
+                raise ValueError(
+                    f"Enum parameter '{self.name}' default {self.default!r} not in {self.enum_values}"
+                )
+        return self
+
+
 class RuleConfigRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -260,7 +345,7 @@ class RuleConfigRecord(BaseModel):
     rule_id: str
     rule_version: str
     enabled: bool = True
-    parameters: dict[str, float] = Field(default_factory=dict)
+    parameters: dict[str, RuleParameterValue] = Field(default_factory=dict)
     updated_event_seq: int
 
 

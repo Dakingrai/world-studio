@@ -10,7 +10,13 @@ from pydantic import ValidationError as PydanticValidationError
 from world_studio.core.clock import derive_seasons_from_astronomy, validate_season_list
 from world_studio.core.errors import ValidationError
 from world_studio.core.types import EpistemicState, PlanarGeometry, ProvenanceValue
-from world_studio.schemas_entities.models import FieldSpec, FieldType, SpatialGeometrySpec
+from world_studio.schemas_entities.models import (
+    FieldSpec,
+    FieldType,
+    RuleParameterSpec,
+    RuleParameterType,
+    SpatialGeometrySpec,
+)
 from world_studio.schemas_entities.units import to_si, validate_si_range
 
 
@@ -314,3 +320,115 @@ def validate_geometry_against_spec(
             f"Geometry type '{geometry.geometry_type.value}' is not allowed for '{archetype_id}'; "
             f"expected {[g.value for g in geom_spec.allowed_geometry_types]}"
         )
+
+
+def _coerce_single_rule_param(spec: RuleParameterSpec, raw: Any) -> bool | int | float | str:
+    unit: str | None = None
+    val = raw
+    if isinstance(raw, dict) and set(raw.keys()) <= {"value", "unit"} and "value" in raw:
+        val = raw["value"]
+        unit = raw.get("unit")
+
+    if unit is not None:
+        if spec.si_unit is None:
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' does not take a unit, got '{unit}'"
+            )
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' unit conversion requires numeric input"
+            )
+        val = to_si(float(val), unit, spec.si_unit)
+
+    if spec.param_type == RuleParameterType.BOOL:
+        if not isinstance(val, bool):
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' expects bool, got {type(val).__name__}"
+            )
+        return val
+
+    if spec.param_type == RuleParameterType.INT:
+        if isinstance(val, bool):
+            raise ValidationError(f"Rule parameter '{spec.name}' expects int, got bool")
+        if isinstance(val, float):
+            if not math.isfinite(val) or not val.is_integer():
+                raise ValidationError(
+                    f"Rule parameter '{spec.name}' expects exact integer, got {val}"
+                )
+            ival = int(val)
+        elif isinstance(val, int):
+            ival = val
+        else:
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' expects int, got {type(val).__name__}"
+            )
+        validate_si_range(
+            float(ival), min_value=spec.min_value, max_value=spec.max_value, field_name=spec.name
+        )
+        return ival
+
+    if spec.param_type == RuleParameterType.FLOAT:
+        if isinstance(val, bool) or not isinstance(val, (int, float)):
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' expects float, got {type(val).__name__}"
+            )
+        fval = float(val)
+        validate_si_range(
+            fval, min_value=spec.min_value, max_value=spec.max_value, field_name=spec.name
+        )
+        return 0.0 if fval == 0.0 else fval
+
+    if spec.param_type == RuleParameterType.ENUM:
+        if not isinstance(val, str) or (spec.enum_values and val not in spec.enum_values):
+            raise ValidationError(
+                f"Rule parameter '{spec.name}' value {val!r} not in {spec.enum_values}"
+            )
+        return val
+
+    raise ValidationError(f"Unsupported param_type: {spec.param_type}")
+
+
+def validate_rule_parameters(
+    specs: list[RuleParameterSpec],
+    provided: dict[str, Any],
+    *,
+    existing: dict[str, bool | int | float | str] | None = None,
+) -> dict[str, bool | int | float | str]:
+    """Validate and convert rule parameters against typed RuleParameterSpec definitions."""
+    by_name = {s.name: s for s in specs}
+    unknown = sorted(set(provided.keys()) - set(by_name.keys()))
+    if unknown:
+        raise ValidationError(f"Unrecognized rule parameters: {unknown}")
+
+    out: dict[str, bool | int | float | str] = {}
+    for s in specs:
+        if s.name in provided:
+            out[s.name] = _coerce_single_rule_param(s, provided[s.name])
+        elif existing is not None and s.name in existing:
+            out[s.name] = _coerce_single_rule_param(s, existing[s.name])
+        else:
+            out[s.name] = _coerce_single_rule_param(s, s.default)
+    return dict(sorted(out.items()))
+
+
+def normalize_untyped_rule_parameters(
+    provided: dict[str, Any],
+    *,
+    existing: dict[str, bool | int | float | str] | None = None,
+) -> dict[str, bool | int | float | str]:
+    """Preserve strict bool/int/float/str scalars when no RuleParameterSpec list is supplied."""
+    merged: dict[str, bool | int | float | str] = dict(existing) if existing is not None else {}
+    for k, v in provided.items():
+        if isinstance(v, (bool, int)):
+            merged[str(k)] = v
+        elif isinstance(v, float):
+            if not math.isfinite(v):
+                raise ValidationError(f"Rule parameter '{k}' must be finite")
+            merged[str(k)] = 0.0 if v == 0.0 else v
+        elif isinstance(v, str):
+            merged[str(k)] = v
+        else:
+            raise ValidationError(
+                f"Rule parameter '{k}' must be bool, int, float, or str (or pass parameter_specs for unit dicts)"
+            )
+    return dict(sorted(merged.items()))

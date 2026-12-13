@@ -690,7 +690,7 @@ def upsert_rule_config(
     rule_id: str,
     rule_version: str,
     enabled: bool,
-    parameters: dict[str, float],
+    parameters: dict[str, bool | int | float | str],
     updated_event_seq: int,
 ) -> None:
     conn = _check_tx(tx)

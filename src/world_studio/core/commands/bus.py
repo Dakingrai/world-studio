@@ -350,7 +350,7 @@ class CommandBus:
                     rule_id=str(rc["rule_id"]),
                     rule_version=str(rc["rule_version"]),
                     enabled=bool(rc["enabled"]),
-                    parameters={str(k): float(v) for k, v in rc["parameters"].items()},
+                    parameters=dict(rc["parameters"]),
                     updated_event_seq=int(rc["updated_event_seq"]),
                 )
 
