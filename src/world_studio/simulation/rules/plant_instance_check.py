@@ -12,6 +12,7 @@ from world_studio.schemas_entities.models import (
     RuleParameterSpec,
     RuleParameterType,
 )
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.simulation.plugin import (
     ConsistencyWarningDraft,
     ExplainInputTerm,
@@ -29,13 +30,6 @@ from world_studio.simulation.plugin import (
 )
 from world_studio.simulation.rules._shared import parse_species_habitat_spec
 
-_SUITABILITY_INSTANCE_FIELDS = {
-    "habitat_suitability",
-    "local_suitability",
-    "suitability_score",
-    "health_score",
-}
-
 
 def _representative_point(geom: PlanarGeometry) -> tuple[float, float]:
     if geom.geometry_type == GeometryType.POINT:
@@ -44,42 +38,41 @@ def _representative_point(geom: PlanarGeometry) -> tuple[float, float]:
 
 
 def _derived_suitability_fields_for_instance(ctx: RuleReadContext, inst: InstanceRecord) -> list[str]:
+    """Match ONLY instance_fields explicitly declaring semantics=habitat_suitability & derived_by_rule=eco.plant_instance_check."""
     try:
         arch = ctx.repo.get_archetype(ctx.world_id, inst.archetype_id, inst.archetype_version)
     except NotFoundError:
         return []
-    matched: list[str] = []
-    for f in arch.spec.instance_fields:
-        if f.derived_by_rule is not None and (
-            f.derived_by_rule == "eco.plant_instance_check"
-            or f.name in _SUITABILITY_INSTANCE_FIELDS
-        ):
-            matched.append(f.name)
-    return matched
+    return [
+        f.name
+        for f in arch.spec.instance_fields
+        if f.semantics == FieldSemantic.HABITAT_SUITABILITY
+        and f.derived_by_rule == "eco.plant_instance_check"
+    ]
 
 
 class PlantInstanceCheckRule(RulePlugin):
-    """Evaluates placed plant instances against effective suitability rasters and emits warnings."""
+    """Evaluates placed habitat_species instances against effective suitability rasters."""
 
     _META = RuleMetadata(
         rule_id="eco.plant_instance_check",
         version="1.0.0",
         display_name="Placed Plant Habitat & Epistemic Consistency",
         description=(
-            "Evaluates placed plant instances against their bound species version's effective "
-            "suitability raster, updating derived suitability properties and surfacing non-blocking "
-            "warnings in uncharted or unsuitable cells."
+            "Evaluates placed instances of habitat_species archetypes against their bound species "
+            "version's effective suitability raster, updating fields with semantic "
+            "habitat_suitability and surfacing non-blocking warnings."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=0.0,
         inputs=[
             InputRef(kind="raster_layer_prefix", key="suitability__"),
-            InputRef(kind="instance_archetype", key="*"),
+            InputRef(kind="instance_role", key="habitat_species"),
         ],
         outputs=[
             OutputRef(
-                kind="instance_property",
-                key="plant:*",
+                kind="instance_property_semantic",
+                key="habitat_suitability",
                 si_unit="1",
                 value_min=0.0,
                 value_max=1.0,
@@ -119,11 +112,7 @@ class PlantInstanceCheckRule(RulePlugin):
         prop_updates: list[tuple[str, str, Any]] = []
 
         for inst in ctx.list_non_singleton_instances():
-            if (
-                inst.geometry is None
-                or inst.definition_id is None
-                or inst.definition_version is None
-            ):
+            if inst.definition_id is None or inst.definition_version is None:
                 continue
             try:
                 defn = ctx.repo.get_definition(
@@ -139,11 +128,18 @@ class PlantInstanceCheckRule(RulePlugin):
             if sp is None:
                 continue
 
+            derived_fields = _derived_suitability_fields_for_instance(ctx, inst)
+
+            # If instance has no geometry (e.g. unplaced or clear_geometry=True), reset derived
+            # suitability to None (UNKNOWN) so stale derived values never linger!
+            if inst.geometry is None:
+                for fname in derived_fields:
+                    prop_updates.append((inst.instance_id, fname, None))
+                continue
+
             x_m, y_m = _representative_point(inst.geometry)
             suit_st, suit_val, _ = ctx.sample_effective_raster_point(sp.layer_id, x_m, y_m)
 
-            # Update any derived suitability/health fields on the instance (preserving author pins!)
-            derived_fields = _derived_suitability_fields_for_instance(ctx, inst)
             effective_inst_state = suit_st
             effective_inst_val = suit_val
             for fname in derived_fields:
@@ -233,8 +229,9 @@ class PlantInstanceCheckRule(RulePlugin):
         sp = parse_species_habitat_spec(ctx, defn)
         if sp is None:
             raise NotFoundError(
-                f"Definition '{defn.definition_id}@v{defn.definition_version}' declares no habitat fields"
+                f"Definition '{defn.definition_id}@v{defn.definition_version}' is not on a 'habitat_species' archetype"
             )
+        arch = sp.archetype
 
         threshold = float(ctx.parameters["min_suitable_threshold"])
         if inst.geometry is None:
@@ -287,6 +284,10 @@ class PlantInstanceCheckRule(RulePlugin):
                 epistemic_state=EpistemicState.AUTHORED,
                 value=[round(x_m, 3), round(y_m, 3)],
                 si_unit="m",
+                note=(
+                    f"Instance '{inst.name}' checked because archetype "
+                    f"'{arch.archetype_id}@v{arch.archetype_version}' declares role 'habitat_species'"
+                ),
             ),
             ExplainInputTerm(
                 name=sp.layer_id,

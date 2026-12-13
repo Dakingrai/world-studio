@@ -24,6 +24,7 @@ from world_studio.schemas_entities.models import (
     RuleParameterValue,
     WorldRecord,
 )
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.schemas_entities.validator import validate_rule_parameters
 from world_studio.spatial.coords import BBox, world_to_chunk, world_to_chunk_cell
 from world_studio.spatial.halo import assemble_halo_padded_tile
@@ -39,11 +40,11 @@ class InputRef(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     kind: Literal[
-        "singleton_field",
+        "singleton_semantic",
         "raster_layer",
         "raster_layer_prefix",
-        "instance_archetype",
-        "definition_archetype",
+        "instance_role",
+        "definition_role",
     ]
     key: str
     description: str = ""
@@ -55,8 +56,8 @@ class OutputRef(BaseModel):
     kind: Literal[
         "raster_layer",
         "raster_layer_prefix",
-        "singleton_field",
-        "instance_property",
+        "singleton_semantic",
+        "instance_property_semantic",
         "consistency_warning",
     ]
     key: str
@@ -65,6 +66,16 @@ class OutputRef(BaseModel):
     value_min: float | None = None
     value_max: float | None = None
     description: str = ""
+
+
+class InputBindingStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    kind: str
+    key: str
+    status: Literal["bound", "bound_unknown", "unbound"]
+    matched_sources: list[str] = Field(default_factory=list)
+    message: str = ""
 
 
 class RuleMetadata(BaseModel):
@@ -222,6 +233,55 @@ class RuleEvaluationResult:
         self.replace_warnings_for_rule = replace_warnings_for_rule
 
 
+class SingletonSemanticBinding:
+    """Resolved binding of a singleton FieldSemantic to a concrete singleton archetype field."""
+
+    __slots__ = ("semantic", "archetype_id", "archetype_version", "field_name", "provenance")
+
+    def __init__(
+        self,
+        *,
+        semantic: FieldSemantic,
+        archetype_id: str | None,
+        archetype_version: int | None,
+        field_name: str | None,
+        provenance: ProvenanceValue,
+    ) -> None:
+        self.semantic = semantic
+        self.archetype_id = archetype_id
+        self.archetype_version = archetype_version
+        self.field_name = field_name
+        self.provenance = provenance
+
+    @property
+    def is_bound(self) -> bool:
+        return self.archetype_id is not None and self.field_name is not None
+
+    @property
+    def is_known(self) -> bool:
+        return (
+            self.is_bound
+            and self.provenance.epistemic_state != EpistemicState.UNKNOWN
+            and self.provenance.value is not None
+        )
+
+    @property
+    def source_label(self) -> str:
+        if self.is_bound:
+            return f"singleton:{self.archetype_id}@v{self.archetype_version}.{self.field_name}"
+        return f"unbound:singleton_semantic:{self.semantic.value}"
+
+    @property
+    def provenance_note(self) -> str:
+        if self.is_bound:
+            return (
+                f"Matched field '{self.field_name}' on singleton archetype "
+                f"'{self.archetype_id}@v{self.archetype_version}' declaring semantics "
+                f"'{self.semantic.value}'"
+            )
+        return f"Unbound: no registered singleton archetype declares semantics '{self.semantic.value}'"
+
+
 # ============================================================================
 # READ-ONLY EXECUTION CONTEXT FOR RULE PLUGINS
 # ============================================================================
@@ -278,43 +338,57 @@ class RuleReadContext:
     def find_raster_layer(self, layer_id: str) -> RasterLayerRecord | None:
         return self._layer_map().get(layer_id)
 
-    def get_singleton_field(
-        self,
-        field_name: str,
-        *,
-        preferred_archetype_id: str | None = None,
-    ) -> tuple[str | None, ProvenanceValue]:
-        """Resolve a fundamental field from registered singleton instances without hardcoded classes."""
+    def get_singleton_semantic(self, semantic: FieldSemantic) -> SingletonSemanticBinding:
+        """Resolve a fundamental field from registered singleton instances strictly via FieldSemantic."""
         singletons = sorted(
             self.repo.list_instances(self.world_id, only_singletons=True),
             key=lambda s: s.archetype_id,
         )
-        if preferred_archetype_id is not None:
-            for inst in singletons:
-                if inst.archetype_id == preferred_archetype_id and field_name in inst.properties:
-                    return inst.archetype_id, inst.properties[field_name]
-
-        # Otherwise scan active singletons whose registered schema or properties carry field_name
         for inst in singletons:
-            if field_name in inst.properties:
-                return inst.archetype_id, inst.properties[field_name]
             try:
                 arch = self.repo.get_archetype(
                     self.world_id, inst.archetype_id, inst.archetype_version
                 )
             except NotFoundError:
                 continue
-            if any(f.name == field_name for f in arch.spec.instance_fields):
-                return inst.archetype_id, inst.properties.get(field_name, ProvenanceValue.unknown())
+            for f in arch.spec.instance_fields:
+                if f.semantics == semantic:
+                    pv = inst.properties.get(f.name, ProvenanceValue.unknown(si_unit=f.si_unit))
+                    return SingletonSemanticBinding(
+                        semantic=semantic,
+                        archetype_id=arch.archetype_id,
+                        archetype_version=arch.archetype_version,
+                        field_name=f.name,
+                        provenance=pv,
+                    )
 
-        # Also check registered singleton archetypes that have not yet had an instance upserted
+        # Check latest registered singleton archetypes that have not yet had an instance upserted
+        latest_singletons: dict[str, int] = {}
         for arch in self.repo.list_archetypes(self.world_id):
-            if arch.spec.kind.value == "singleton" and any(
-                f.name == field_name for f in arch.spec.instance_fields
-            ):
-                return arch.archetype_id, ProvenanceValue.unknown()
+            if arch.spec.kind.value == "singleton":
+                latest_singletons[arch.archetype_id] = max(
+                    latest_singletons.get(arch.archetype_id, 0),
+                    arch.archetype_version,
+                )
+        for arch_id, arch_ver in sorted(latest_singletons.items()):
+            arch = self.repo.get_archetype(self.world_id, arch_id, arch_ver)
+            for f in arch.spec.instance_fields:
+                if f.semantics == semantic:
+                    return SingletonSemanticBinding(
+                        semantic=semantic,
+                        archetype_id=arch.archetype_id,
+                        archetype_version=arch.archetype_version,
+                        field_name=f.name,
+                        provenance=ProvenanceValue.unknown(si_unit=f.si_unit),
+                    )
 
-        return None, ProvenanceValue.unknown()
+        return SingletonSemanticBinding(
+            semantic=semantic,
+            archetype_id=None,
+            archetype_version=None,
+            field_name=None,
+            provenance=ProvenanceValue.unknown(),
+        )
 
     def get_effective_raster_chunk(
         self, layer_id: str, cx: int, cy: int

@@ -2,13 +2,13 @@
 
 from __future__ import annotations
 
-import fnmatch
 import heapq
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Literal
 
 from world_studio.core.errors import ValidationError
+from world_studio.schemas_entities.semantics import FIELD_SEMANTIC_CONTRACTS, FieldSemantic
 from world_studio.simulation.plugin import InputRef, OutputRef, RulePlugin
 from world_studio.simulation.registry import RuleRegistry
 from world_studio.spatial.coords import BBox, chunk_bounds
@@ -17,10 +17,10 @@ from world_studio.spatial.halo import compute_invalidated_chunks
 MutationKind = Literal[
     "raster_authored",
     "raster_pin_override",
-    "instance_geometry",
-    "instance_properties",
-    "singleton_field",
-    "definition",
+    "instance_role_geometry",
+    "instance_role_properties",
+    "singleton_semantic",
+    "definition_role",
     "rule_config",
     "chunk_activated",
 ]
@@ -46,14 +46,12 @@ def _output_feeds_input(out_ref: OutputRef, in_ref: InputRef) -> bool:
             return in_ref.key.startswith(out_ref.key)
         if in_ref.kind == "raster_layer_prefix":
             return out_ref.key.startswith(in_ref.key) or in_ref.key.startswith(out_ref.key)
-    elif out_ref.kind == "singleton_field" and in_ref.kind == "singleton_field":
-        out_field = out_ref.key.split(".")[-1]
-        in_field = in_ref.key.split(".")[-1]
-        return out_field == in_field
-    elif out_ref.kind == "instance_property" and in_ref.kind == "instance_archetype":
-        out_scope = out_ref.key.split(":")[0] if ":" in out_ref.key else "*"
-        in_scope = in_ref.key.split(":")[0] if ":" in in_ref.key else "*"
-        return out_scope == "*" or in_scope == "*" or fnmatch.fnmatch(out_scope, in_scope)
+    elif out_ref.kind == "singleton_semantic" and in_ref.kind == "singleton_semantic":
+        return out_ref.key == in_ref.key
+    elif out_ref.kind == "instance_property_semantic" and in_ref.kind == "instance_role":
+        sem = FieldSemantic(out_ref.key)
+        req_role = FIELD_SEMANTIC_CONTRACTS[sem].required_role
+        return req_role is not None and req_role.value == in_ref.key
     return False
 
 
@@ -70,21 +68,14 @@ def _change_matches_rule_input(change: MutationChange, plugin: RulePlugin) -> bo
                 return True
             if in_ref.kind == "raster_layer_prefix" and change.key.startswith(in_ref.key):
                 return True
-        elif change.kind in ("instance_geometry", "instance_properties"):
-            if in_ref.kind == "instance_archetype" and (
-                in_ref.key == "*" or fnmatch.fnmatch(change.key, in_ref.key)
-            ):
+        elif change.kind in ("instance_role_geometry", "instance_role_properties"):
+            if in_ref.kind == "instance_role" and in_ref.key == change.key:
                 return True
-        elif change.kind == "singleton_field":
-            if in_ref.kind == "singleton_field":
-                in_field = in_ref.key.split(".")[-1]
-                ch_field = change.key.split(".")[-1]
-                if in_field == "*" or ch_field == "*" or in_field == ch_field:
-                    return True
-        elif (
-            change.kind == "definition"
-            and in_ref.kind == "definition_archetype"
-            and (in_ref.key == "*" or fnmatch.fnmatch(change.key, in_ref.key))
+        elif change.kind == "singleton_semantic":
+            if in_ref.kind == "singleton_semantic" and in_ref.key == change.key:
+                return True
+        elif change.kind == "definition_role" and (
+            in_ref.kind == "definition_role" and in_ref.key == change.key
         ):
             return True
     return False
@@ -109,9 +100,7 @@ class HaloDependencyDAG:
             rid = rule.metadata.rule_id
             for dep in rule.metadata.depends_on_rules:
                 if dep not in known_ids:
-                    raise ValidationError(
-                        f"Rule '{rid}' depends on unknown rule '{dep}'"
-                    )
+                    raise ValidationError(f"Rule '{rid}' depends on unknown rule '{dep}'")
                 if dep == rid:
                     raise ValidationError(f"Cycle detected: rule '{rid}' depends on itself")
                 self._upstream[rid].add(dep)
@@ -148,9 +137,7 @@ class HaloDependencyDAG:
 
         if len(order) != len(in_degree):
             cyclic = sorted(rid for rid, deg in in_degree.items() if deg > 0)
-            raise ValidationError(
-                f"Cycle detected in RulePlugin dependency DAG involving: {cyclic}"
-            )
+            raise ValidationError(f"Cycle detected in RulePlugin dependency DAG involving: {cyclic}")
         return order
 
     def topological_order(self) -> list[str]:
@@ -189,6 +176,19 @@ class HaloDependencyDAG:
             labels.append(f"{down_id} ({outs})" if outs else down_id)
         return labels
 
+    def change_matches_rule(self, change: MutationChange, rule_id: str) -> bool:
+        """Return True if change directly touches a declared input of rule_id."""
+        plugin = self._registry.get(rule_id)
+        if change.kind == "raster_pin_override":
+            produces_pinned_layer = any(
+                (o.kind == "raster_layer" and o.key == change.key)
+                or (o.kind == "raster_layer_prefix" and change.key.startswith(o.key))
+                for o in plugin.metadata.outputs
+            )
+            if produces_pinned_layer:
+                return False
+        return _change_matches_rule_input(change, plugin)
+
     def compute_dirty_chunks(
         self,
         *,
@@ -212,31 +212,19 @@ class HaloDependencyDAG:
 
             # 1. Direct invalidation from world changes matching this rule's inputs
             for ch in changes:
-                # Note: pinning a derived layer's pin_override does NOT invalidate its own producer's
-                # simulated cache; it only invalidates downstream consumers of that layer!
-                if ch.kind == "raster_pin_override":
-                    produces_pinned_layer = any(
-                        (o.kind == "raster_layer" and o.key == ch.key)
-                        or (o.kind == "raster_layer_prefix" and ch.key.startswith(o.key))
-                        for o in plugin.metadata.outputs
-                    )
-                    if produces_pinned_layer:
-                        continue
-
-                if _change_matches_rule_input(ch, plugin):
-                    if ch.bbox is None:
-                        rule_dirty.update(all_active)
-                    else:
-                        # For chunk_activated without neighbor sensitivity when halo=0, only that chunk;
-                        # when halo > 0, expand by halo_m so neighbor reads stay consistent.
-                        rule_dirty.update(
-                            compute_invalidated_chunks(
-                                modified_bbox=ch.bbox,
-                                halo_meters=halo_m,
-                                chunk_size_m=chunk_size_m,
-                                active_chunks=all_active,
-                            )
+                if not self.change_matches_rule(ch, rid):
+                    continue
+                if ch.bbox is None:
+                    rule_dirty.update(all_active)
+                else:
+                    rule_dirty.update(
+                        compute_invalidated_chunks(
+                            modified_bbox=ch.bbox,
+                            halo_meters=halo_m,
+                            chunk_size_m=chunk_size_m,
+                            active_chunks=all_active,
                         )
+                    )
 
             # 2. Transitive invalidation from any upstream rule that dirtied chunks
             for up_id in self._upstream[rid]:

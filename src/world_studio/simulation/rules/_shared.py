@@ -1,4 +1,4 @@
-"""World-agnostic entity & definition capability discovery helpers for causal slice rules."""
+"""Explicit ArchetypeRole & FieldSemantic resolution helpers for causal slice rules."""
 
 from __future__ import annotations
 
@@ -11,77 +11,49 @@ from world_studio.schemas_entities.models import (
     DefinitionRecord,
     FieldSpec,
     InstanceRecord,
+    RegisteredArchetype,
 )
+from world_studio.schemas_entities.semantics import ArchetypeRole, FieldSemantic
 from world_studio.simulation.plugin import RuleReadContext
 
-_WATER_ARCHETYPE_TOKENS = (
-    "water",
-    "stream",
-    "river",
-    "pond",
-    "spring",
-    "lake",
-    "brook",
-    "creek",
-    "canal",
-    "wetland",
-    "aquifer",
-)
 
-_WATER_FIELD_NAMES = {
-    "is_water_source",
-    "water_body",
-    "surface_water",
-    "flow_rate_m3_s",
-    "discharge_m3_s",
-    "channel_width_m",
-    "water_depth_m",
-    "water_level_m",
-}
-
-MOISTURE_RANGE_FIELDS = ("soil_moisture_range", "optimal_moisture", "moisture_range")
-GROWING_RANGE_FIELDS = ("growing_season_days_range", "optimal_growing_days")
-GROWING_MIN_FIELDS = ("min_growing_days", "min_growing_season_days")
-ELEVATION_RANGE_FIELDS = ("elevation_range_m", "elevation_range", "optimal_elevation_m")
-TEMP_RANGE_FIELDS = ("temperature_range_k", "mean_temp_range_k", "optimal_temp_k")
-
-
-def is_water_feature_instance(ctx: RuleReadContext, inst: InstanceRecord) -> bool:
-    """Identify surface-water spatial instances via schema properties or water archetype naming."""
+def match_surface_water_instance(
+    ctx: RuleReadContext, inst: InstanceRecord
+) -> tuple[bool, RegisteredArchetype | None]:
+    """Match spatial surface-water instances strictly via explicit ArchetypeRole.SURFACE_WATER."""
     if inst.is_deleted or inst.is_singleton or inst.geometry is None:
-        return False
-
-    # Explicit boolean flag on instance takes priority if present
-    for flag_key in ("is_water_source", "water_body", "surface_water"):
-        pv = inst.properties.get(flag_key)
-        if pv is not None and pv.epistemic_state != EpistemicState.UNKNOWN:
-            return bool(pv.value)
-
-    arch_low = inst.archetype_id.lower()
-    if any(tok in arch_low for tok in _WATER_ARCHETYPE_TOKENS):
-        return True
-
-    if any(k in _WATER_FIELD_NAMES for k in inst.properties):
-        return True
-
+        return False, None
     try:
         arch = ctx.repo.get_archetype(ctx.world_id, inst.archetype_id, inst.archetype_version)
-        if any(f.name in _WATER_FIELD_NAMES for f in arch.spec.instance_fields):
-            return True
     except NotFoundError:
-        pass
+        return False, None
+    if ArchetypeRole.SURFACE_WATER in arch.spec.roles:
+        return True, arch
+    return False, None
 
-    return False
+
+def list_archetypes_with_role(
+    ctx: RuleReadContext, role: ArchetypeRole
+) -> list[RegisteredArchetype]:
+    """Return latest registered archetype record per archetype_id declaring role."""
+    latest: dict[str, RegisteredArchetype] = {}
+    for arch in ctx.repo.list_archetypes(ctx.world_id):
+        cur = latest.get(arch.archetype_id)
+        if cur is None or arch.archetype_version > cur.archetype_version:
+            latest[arch.archetype_id] = arch
+    return [a for _, a in sorted(latest.items()) if role in a.spec.roles]
 
 
 @dataclass(frozen=True)
 class SpeciesHabitatSpec:
     definition: DefinitionRecord
+    archetype: RegisteredArchetype
     layer_id: str
     moisture_field: str | None
     moisture_bounds: tuple[float, float] | None
     moisture_unknown: bool
     growing_field: str | None
+    growing_semantic: FieldSemantic | None
     growing_bounds: tuple[float, float] | None
     growing_unknown: bool
     elevation_field: str | None
@@ -96,70 +68,89 @@ def suitability_layer_id(definition_id: str, definition_version: int) -> str:
     return f"suitability__{definition_id}__v{definition_version}"
 
 
-def _extract_range(
-    field_names: tuple[str, ...],
-    schema_fields: dict[str, FieldSpec],
+def _extract_range_by_semantic(
+    semantic: FieldSemantic,
+    fields_by_semantic: dict[FieldSemantic, FieldSpec],
     props: dict[str, ProvenanceValue],
 ) -> tuple[str | None, tuple[float, float] | None, bool]:
-    for fname in field_names:
-        if fname in schema_fields or fname in props:
-            pv = props.get(fname)
-            if pv is None or pv.epistemic_state == EpistemicState.UNKNOWN or pv.value is None:
-                return fname, None, True
-            if isinstance(pv.value, dict) and "min" in pv.value and "max" in pv.value:
-                return fname, (float(pv.value["min"]), float(pv.value["max"])), False
-    return None, None, False
+    fspec = fields_by_semantic.get(semantic)
+    if fspec is None:
+        return None, None, False
+    pv = props.get(fspec.name)
+    if pv is None or pv.epistemic_state == EpistemicState.UNKNOWN or pv.value is None:
+        return fspec.name, None, True
+    if isinstance(pv.value, dict) and "min" in pv.value and "max" in pv.value:
+        return fspec.name, (float(pv.value["min"]), float(pv.value["max"])), False
+    return fspec.name, None, True
 
 
-def _extract_min_bound(
-    field_names: tuple[str, ...],
-    schema_fields: dict[str, FieldSpec],
+def _extract_min_by_semantic(
+    semantic: FieldSemantic,
+    fields_by_semantic: dict[FieldSemantic, FieldSpec],
     props: dict[str, ProvenanceValue],
 ) -> tuple[str | None, tuple[float, float] | None, bool]:
-    for fname in field_names:
-        if fname in schema_fields or fname in props:
-            pv = props.get(fname)
-            if pv is None or pv.epistemic_state == EpistemicState.UNKNOWN or pv.value is None:
-                return fname, None, True
-            if isinstance(pv.value, (int, float)):
-                return fname, (float(pv.value), float("inf")), False
-    return None, None, False
+    fspec = fields_by_semantic.get(semantic)
+    if fspec is None:
+        return None, None, False
+    pv = props.get(fspec.name)
+    if pv is None or pv.epistemic_state == EpistemicState.UNKNOWN or pv.value is None:
+        return fspec.name, None, True
+    if isinstance(pv.value, (int, float)):
+        return fspec.name, (float(pv.value), float("inf")), False
+    return fspec.name, None, True
 
 
 def parse_species_habitat_spec(
     ctx: RuleReadContext, defn: DefinitionRecord
 ) -> SpeciesHabitatSpec | None:
-    """Inspect a registered entity_pair Definition to see if it declares habitat requirements."""
+    """Resolve habitat requirements strictly from entity_pair archetypes with role habitat_species."""
     try:
         arch = ctx.repo.get_archetype(ctx.world_id, defn.archetype_id, defn.archetype_version)
     except NotFoundError:
         return None
-    if arch.spec.kind != ArchetypeKind.ENTITY_PAIR:
+    if (
+        arch.spec.kind != ArchetypeKind.ENTITY_PAIR
+        or ArchetypeRole.HABITAT_SPECIES not in arch.spec.roles
+    ):
         return None
 
-    schema_fields = {f.name: f for f in arch.spec.definition_fields}
-    m_field, m_bounds, m_unk = _extract_range(MOISTURE_RANGE_FIELDS, schema_fields, defn.properties)
-    g_field, g_bounds, g_unk = _extract_range(GROWING_RANGE_FIELDS, schema_fields, defn.properties)
-    if g_field is None:
-        g_field, g_bounds, g_unk = _extract_min_bound(
-            GROWING_MIN_FIELDS, schema_fields, defn.properties
-        )
-    e_field, e_bounds, e_unk = _extract_range(
-        ELEVATION_RANGE_FIELDS, schema_fields, defn.properties
-    )
-    t_field, t_bounds, t_unk = _extract_range(TEMP_RANGE_FIELDS, schema_fields, defn.properties)
+    by_sem = {f.semantics: f for f in arch.spec.definition_fields if f.semantics is not None}
 
-    # Recognize as a habitat-evaluated plant/species definition if it declares moisture or growing season
+    m_field, m_bounds, m_unk = _extract_range_by_semantic(
+        FieldSemantic.HABITAT_MOISTURE_RANGE, by_sem, defn.properties
+    )
+    g_sem: FieldSemantic | None = None
+    g_field, g_bounds, g_unk = _extract_range_by_semantic(
+        FieldSemantic.HABITAT_GROWING_DAYS_RANGE, by_sem, defn.properties
+    )
+    if g_field is not None:
+        g_sem = FieldSemantic.HABITAT_GROWING_DAYS_RANGE
+    else:
+        g_field, g_bounds, g_unk = _extract_min_by_semantic(
+            FieldSemantic.HABITAT_GROWING_DAYS_MIN, by_sem, defn.properties
+        )
+        if g_field is not None:
+            g_sem = FieldSemantic.HABITAT_GROWING_DAYS_MIN
+
+    e_field, e_bounds, e_unk = _extract_range_by_semantic(
+        FieldSemantic.HABITAT_ELEVATION_RANGE, by_sem, defn.properties
+    )
+    t_field, t_bounds, t_unk = _extract_range_by_semantic(
+        FieldSemantic.HABITAT_TEMPERATURE_RANGE, by_sem, defn.properties
+    )
+
     if m_field is None and g_field is None:
         return None
 
     return SpeciesHabitatSpec(
         definition=defn,
+        archetype=arch,
         layer_id=suitability_layer_id(defn.definition_id, defn.definition_version),
         moisture_field=m_field,
         moisture_bounds=m_bounds,
         moisture_unknown=m_unk,
         growing_field=g_field,
+        growing_semantic=g_sem,
         growing_bounds=g_bounds,
         growing_unknown=g_unk,
         elevation_field=e_field,

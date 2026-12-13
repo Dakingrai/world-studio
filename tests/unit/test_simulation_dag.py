@@ -25,6 +25,7 @@ from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.persistence.schema import initialize_database
 from world_studio.schemas_entities.models import RuleParameterSpec, RuleParameterType
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.simulation.dag import HaloDependencyDAG, MutationChange
 from world_studio.simulation.plugin import (
     DerivedLayerSpec,
@@ -116,9 +117,9 @@ def _build_sample_registry() -> RuleRegistry:
                 halo_meters=500.0,
                 halo_param_name="seepage_halo_m",
                 inputs=[
-                    InputRef(kind="singleton_field", key="mean_annual_rainfall_m"),
+                    InputRef(kind="singleton_semantic", key="mean_annual_rainfall"),
                     InputRef(kind="raster_layer", key="elevation"),
-                    InputRef(kind="instance_archetype", key="*water*"),
+                    InputRef(kind="instance_role", key="surface_water"),
                 ],
                 outputs=[
                     OutputRef(kind="raster_layer", key="soil_moisture", cell_size_m=8.0, si_unit="1")
@@ -147,9 +148,9 @@ def _build_sample_registry() -> RuleRegistry:
                 update_mode=UpdateMode.STATELESS_DERIVED,
                 halo_meters=0.0,
                 inputs=[
-                    InputRef(kind="singleton_field", key="days_per_year"),
-                    InputRef(kind="singleton_field", key="reference_latitude_deg"),
-                    InputRef(kind="singleton_field", key="mean_annual_temp_k"),
+                    InputRef(kind="singleton_semantic", key="days_per_year"),
+                    InputRef(kind="singleton_semantic", key="reference_latitude"),
+                    InputRef(kind="singleton_semantic", key="mean_annual_temp"),
                     InputRef(kind="raster_layer", key="elevation"),
                 ],
                 outputs=[
@@ -176,7 +177,7 @@ def _build_sample_registry() -> RuleRegistry:
                     InputRef(kind="raster_layer", key="soil_moisture"),
                     InputRef(kind="raster_layer", key="growing_season_days"),
                     InputRef(kind="raster_layer", key="elevation"),
-                    InputRef(kind="definition_archetype", key="*"),
+                    InputRef(kind="definition_role", key="habitat_species"),
                 ],
                 outputs=[
                     OutputRef(
@@ -201,9 +202,16 @@ def _build_sample_registry() -> RuleRegistry:
                 halo_meters=0.0,
                 inputs=[
                     InputRef(kind="raster_layer_prefix", key="suitability__"),
-                    InputRef(kind="instance_archetype", key="*"),
+                    InputRef(kind="instance_role", key="habitat_species"),
                 ],
-                outputs=[OutputRef(kind="consistency_warning", key="plant_habitat")],
+                outputs=[
+                    OutputRef(
+                        kind="instance_property_semantic",
+                        key="habitat_suitability",
+                        si_unit="1",
+                    ),
+                    OutputRef(kind="consistency_warning", key="plant_habitat"),
+                ],
             )
         )
     )
@@ -336,7 +344,7 @@ def test_singleton_edit_dirties_all_active_chunks_of_dependent_subgraph_only() -
 
     # Editing mean_annual_rainfall_m affects soil_moisture -> suitability -> plant_instance_check,
     # NOT growing_season!
-    rain_change = MutationChange(kind="singleton_field", key="mean_annual_rainfall_m")
+    rain_change = MutationChange(kind="singleton_semantic", key="mean_annual_rainfall")
     dirty = dag.compute_dirty_chunks(
         changes=[rain_change],
         chunk_size_m=256.0,
@@ -365,15 +373,17 @@ archetype_id: custom_sky_climate_singleton
 kind: singleton
 display_name: Custom Climate
 instance_fields:
-  - name: mean_annual_rainfall_m
+  - name: custom_rainfall_field
     label: Rainfall
     field_type: float
     si_unit: m
+    semantics: mean_annual_rainfall
     min_value: 0.0
-  - name: mean_annual_temp_k
+  - name: custom_temp_field
     label: Mean Temp
     field_type: float
     si_unit: K
+    semantics: mean_annual_temp
 """
     bus.execute(RegisterArchetypeCommand(world_id=world_id, yaml_content=climate_yaml))
     bus.execute(
@@ -381,7 +391,7 @@ instance_fields:
             world_id=world_id,
             archetype_id="custom_sky_climate_singleton",
             name="Climate",
-            properties={"mean_annual_rainfall_m": 1.15},
+            properties={"custom_rainfall_field": 1.15},
         )
     )
 
@@ -454,15 +464,17 @@ instance_fields:
         effective_halo_meters=rule.effective_halo_meters(None),
     )
 
-    # 1. Singleton field lookup finds authored rainfall and keeps unauthored mean_annual_temp_k UNKNOWN
-    arch_id, rain_pv = ctx.get_singleton_field("mean_annual_rainfall_m")
-    assert arch_id == "custom_sky_climate_singleton"
-    assert rain_pv.epistemic_state == EpistemicState.AUTHORED
-    assert rain_pv.value == pytest.approx(1.15)
+    # 1. Singleton semantic lookup finds authored rainfall regardless of field name and keeps temp UNKNOWN
+    rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
+    assert rain_bind.archetype_id == "custom_sky_climate_singleton"
+    assert rain_bind.field_name == "custom_rainfall_field"
+    assert rain_bind.provenance.epistemic_state == EpistemicState.AUTHORED
+    assert rain_bind.provenance.value == pytest.approx(1.15)
 
-    _, temp_pv = ctx.get_singleton_field("mean_annual_temp_k")
-    assert temp_pv.epistemic_state == EpistemicState.UNKNOWN
-    assert temp_pv.value is None
+    temp_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
+    assert temp_bind.is_bound is True
+    assert temp_bind.provenance.epistemic_state == EpistemicState.UNKNOWN
+    assert temp_bind.provenance.value is None
 
     # 2. Effective raster point sample overlays pin_override while returning underlying simulated_value
     st_pin, eff_pin, sim_pin = ctx.sample_effective_raster_point("soil_moisture", 12.0, 20.0)

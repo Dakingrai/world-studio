@@ -1,4 +1,4 @@
-"""SimulationRunner: event-driven halo dirty tracking, DAG recalculation, and rule.explain()."""
+"""SimulationRunner: role/semantic dirty tracking, DAG recalculation, input bindings & explain()."""
 
 from __future__ import annotations
 
@@ -19,10 +19,13 @@ from world_studio.core.errors import NotFoundError
 from world_studio.core.types import EpistemicState, canonical_json_bytes
 from world_studio.persistence.queries import ReadRepository
 from world_studio.schemas_entities.models import (
+    DefinitionRecord,
     EventRecord,
+    RegisteredArchetype,
     RuleExecutionSnapshot,
     RuleParameterValue,
 )
+from world_studio.schemas_entities.semantics import ArchetypeRole, FieldSemantic
 from world_studio.simulation.dag import HaloDependencyDAG, MutationChange, MutationKind
 from world_studio.simulation.plugin import (
     ExplainInputTerm,
@@ -30,11 +33,12 @@ from world_studio.simulation.plugin import (
     ExplainPinComparison,
     ExplainTarget,
     ExplainTrace,
+    InputBindingStatus,
     RulePlugin,
     RuleReadContext,
 )
 from world_studio.simulation.registry import RuleRegistry
-from world_studio.simulation.rules._shared import _WATER_ARCHETYPE_TOKENS, _WATER_FIELD_NAMES
+from world_studio.simulation.rules._shared import list_archetypes_with_role
 from world_studio.spatial.coords import BBox, chunk_bounds
 from world_studio.spatial.raster import compress_wsr1, encode_wsr1, wsr1_sha256
 
@@ -48,26 +52,14 @@ class RuleRuntimeStatus:
     enabled: bool
     halo_meters: float
     parameters: dict[str, RuleParameterValue]
+    input_bindings: list[InputBindingStatus]
+    has_unbound_inputs: bool
     dirty_chunks: list[tuple[int, int]]
+    needs_layer_sync: bool
     needs_entity_evaluation: bool
     direct_upstream: list[str]
     direct_downstream: list[str]
     last_computed_event_seq: int | None
-
-
-def _is_water_snapshot(snap: dict[str, Any] | None) -> bool:
-    if not snap:
-        return False
-    props = snap.get("properties")
-    if isinstance(props, dict):
-        for flag_key in ("is_water_source", "water_body", "surface_water"):
-            pv = props.get(flag_key)
-            if isinstance(pv, dict) and pv.get("epistemic_state") != "unknown":
-                return bool(pv.get("value"))
-        if any(k in _WATER_FIELD_NAMES for k in props):
-            return True
-    arch_id = str(snap.get("archetype_id", "")).lower()
-    return any(tok in arch_id for tok in _WATER_ARCHETYPE_TOKENS)
 
 
 def _geom_dict_to_bbox(geom_raw: Any) -> BBox | None:
@@ -83,11 +75,32 @@ def _geom_dict_to_bbox(geom_raw: Any) -> BBox | None:
     return None
 
 
+def _lookup_archetype_from_snap(
+    snap: dict[str, Any] | None,
+    archetypes_by_ver: dict[tuple[str, int], RegisteredArchetype],
+    latest_arch_by_id: dict[str, RegisteredArchetype],
+) -> RegisteredArchetype | None:
+    if not isinstance(snap, dict):
+        return None
+    arch_id = snap.get("archetype_id")
+    if not isinstance(arch_id, str) or not arch_id:
+        return None
+    arch_ver = snap.get("archetype_version")
+    if isinstance(arch_ver, int):
+        found = archetypes_by_ver.get((arch_id, arch_ver))
+        if found is not None:
+            return found
+    return latest_arch_by_id.get(arch_id)
+
+
 def _extract_changes_from_payload_pair(
     command_type: str,
     fwd: dict[str, Any],
     inv: dict[str, Any] | None,
     chunk_size_m: float,
+    archetypes_by_ver: dict[tuple[str, int], RegisteredArchetype],
+    latest_arch_by_id: dict[str, RegisteredArchetype],
+    defs_by_ver: dict[tuple[str, int], DefinitionRecord],
 ) -> list[MutationChange]:
     changes: list[MutationChange] = []
 
@@ -118,6 +131,12 @@ def _extract_changes_from_payload_pair(
             changes.append(MutationChange(kind="chunk_activated", key="*", bbox=bbox))
         return changes
 
+    if command_type == "CreateRasterLayer":
+        layer_id = str(fwd.get("layer_id", ""))
+        if layer_id and fwd.get("kind") == "authored":
+            changes.append(MutationChange(kind="raster_authored", key=layer_id, bbox=None))
+        return changes
+
     if command_type in (
         "UpsertSingletonInstance",
         "CreateInstance",
@@ -130,21 +149,39 @@ def _extract_changes_from_payload_pair(
         is_singleton = bool(fwd.get("is_singleton")) or (
             bool(inv.get("is_singleton")) if isinstance(inv, dict) else False
         )
+        arch_fwd = _lookup_archetype_from_snap(fwd, archetypes_by_ver, latest_arch_by_id)
+        arch_inv = _lookup_archetype_from_snap(inv, archetypes_by_ver, latest_arch_by_id)
+        arch = arch_fwd or arch_inv
+
         if is_singleton:
+            if arch is None:
+                return changes
+            field_to_sem = {
+                f.name: f.semantics.value
+                for f in arch.spec.instance_fields
+                if f.semantics is not None
+            }
             fwd_props = fwd.get("properties", {}) if not fwd.get("is_deleted") else {}
             inv_props = (
                 inv.get("properties", {})
                 if isinstance(inv, dict) and not inv.get("is_deleted")
                 else {}
             )
-            all_fields = set(fwd_props) | set(inv_props)
-            for fname in sorted(all_fields):
-                if fwd_props.get(fname) != inv_props.get(fname):
-                    changes.append(MutationChange(kind="singleton_field", key=fname))
+            for fname in sorted(set(fwd_props) | set(inv_props)):
+                if fwd_props.get(fname) != inv_props.get(fname) and fname in field_to_sem:
+                    changes.append(
+                        MutationChange(kind="singleton_semantic", key=field_to_sem[fname])
+                    )
             return changes
 
-        arch_id = str(fwd.get("archetype_id") or (inv.get("archetype_id") if inv else "unknown"))
-        is_water = _is_water_snapshot(fwd) or _is_water_snapshot(inv)
+        roles: set[str] = set()
+        for a_cand in (arch_fwd, arch_inv):
+            if a_cand is not None:
+                for r in a_cand.spec.roles:
+                    roles.add(r.value)
+        if not roles:
+            return changes
+
         bboxes: list[BBox] = []
         for snap in (fwd, inv):
             if isinstance(snap, dict) and not snap.get("is_deleted"):
@@ -152,22 +189,32 @@ def _extract_changes_from_payload_pair(
                 if bb is not None:
                     bboxes.append(bb)
 
-        keys = [arch_id]
-        if is_water:
-            keys.append(f"water:{arch_id}")
-
-        if bboxes:
-            for k in keys:
+        for role_val in sorted(roles):
+            if bboxes:
                 for bb in bboxes:
-                    changes.append(MutationChange(kind="instance_geometry", key=k, bbox=bb))
-        else:
-            for k in keys:
-                changes.append(MutationChange(kind="instance_properties", key=k, bbox=None))
+                    changes.append(
+                        MutationChange(kind="instance_role_geometry", key=role_val, bbox=bb)
+                    )
+            else:
+                changes.append(
+                    MutationChange(kind="instance_role_properties", key=role_val, bbox=None)
+                )
         return changes
 
     if command_type in ("CreateDefinition", "UpdateDefinition", "SetDefinitionArchival"):
-        arch_id = str(fwd.get("archetype_id", "*"))
-        changes.append(MutationChange(kind="definition", key=arch_id, bbox=None))
+        arch = _lookup_archetype_from_snap(fwd, archetypes_by_ver, latest_arch_by_id)
+        if arch is None:
+            def_id = fwd.get("definition_id")
+            def_ver = fwd.get("definition_version")
+            if isinstance(def_id, str) and isinstance(def_ver, int):
+                defn = defs_by_ver.get((def_id, def_ver))
+                if defn is not None:
+                    arch = archetypes_by_ver.get(
+                        (defn.archetype_id, defn.archetype_version)
+                    ) or latest_arch_by_id.get(defn.archetype_id)
+        if arch is not None:
+            for r in arch.spec.roles:
+                changes.append(MutationChange(kind="definition_role", key=r.value, bbox=None))
         return changes
 
     if command_type == "UpdateRuleConfig":
@@ -177,7 +224,6 @@ def _extract_changes_from_payload_pair(
         return changes
 
     if command_type == "RestoreSnapshot":
-        # Full invalidation across all rules on snapshot restore
         changes.append(MutationChange(kind="chunk_activated", key="*", bbox=None))
         return changes
 
@@ -190,6 +236,9 @@ def _extract_event_changes(
     repo: ReadRepository,
     world_id: str,
     chunk_size_m: float,
+    archetypes_by_ver: dict[tuple[str, int], RegisteredArchetype],
+    latest_arch_by_id: dict[str, RegisteredArchetype],
+    defs_by_ver: dict[tuple[str, int], DefinitionRecord],
 ) -> list[MutationChange]:
     if ev.actor_kind == "simulation" and ev.simulation_mode == "stateless_derived":
         return []
@@ -207,7 +256,123 @@ def _extract_event_changes(
         target_ev.forward_payload,
         target_ev.inverse_payload,
         chunk_size_m,
+        archetypes_by_ver,
+        latest_arch_by_id,
+        defs_by_ver,
     )
+
+
+def _compute_input_bindings(plugin: RulePlugin, ctx: RuleReadContext) -> list[InputBindingStatus]:
+    bindings: list[InputBindingStatus] = []
+    layers = {ly.layer_id: ly for ly in ctx.repo.list_raster_layers(ctx.world_id)}
+
+    for in_ref in plugin.metadata.inputs:
+        if in_ref.kind == "singleton_semantic":
+            sem = FieldSemantic(in_ref.key)
+            sb = ctx.get_singleton_semantic(sem)
+            if not sb.is_bound:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="unbound",
+                        matched_sources=[],
+                        message=f"No registered singleton archetype declares semantics '{in_ref.key}'",
+                    )
+                )
+            elif not sb.is_known:
+                src = f"{sb.archetype_id}@v{sb.archetype_version}.{sb.field_name}"
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound_unknown",
+                        matched_sources=[src],
+                        message=f"Declared on {src}, but value is currently unknown",
+                    )
+                )
+            else:
+                src = f"{sb.archetype_id}@v{sb.archetype_version}.{sb.field_name}"
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound",
+                        matched_sources=[src],
+                        message=f"Bound to {src}",
+                    )
+                )
+        elif in_ref.kind == "raster_layer":
+            ly = layers.get(in_ref.key)
+            if ly is None:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="unbound",
+                        matched_sources=[],
+                        message=f"Raster layer '{in_ref.key}' has not been created yet",
+                    )
+                )
+            else:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound",
+                        matched_sources=[f"{ly.layer_id} ({ly.kind})"],
+                        message=f"Bound to {ly.kind} raster layer '{ly.layer_id}'",
+                    )
+                )
+        elif in_ref.kind == "raster_layer_prefix":
+            matched_layers = sorted(
+                lid for lid in layers if lid.startswith(in_ref.key)
+            )
+            if not matched_layers:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="unbound",
+                        matched_sources=[],
+                        message=f"No derived raster layers matching '{in_ref.key}*' exist yet",
+                    )
+                )
+            else:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound",
+                        matched_sources=matched_layers,
+                        message=f"Bound to {len(matched_layers)} raster layer(s)",
+                    )
+                )
+        elif in_ref.kind in ("instance_role", "definition_role"):
+            role = ArchetypeRole(in_ref.key)
+            matched_archs = list_archetypes_with_role(ctx, role)
+            if not matched_archs:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="unbound",
+                        matched_sources=[],
+                        message=f"0 registered archetypes declare role '{in_ref.key}'",
+                    )
+                )
+            else:
+                srcs = [f"{a.archetype_id}@v{a.archetype_version}" for a in matched_archs]
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound",
+                        matched_sources=srcs,
+                        message=f"Bound to {len(srcs)} archetype(s) declaring role '{in_ref.key}'",
+                    )
+                )
+    return bindings
 
 
 class SimulationRunner:
@@ -255,7 +420,7 @@ class SimulationRunner:
         )
 
     def inspect_rule_states(self, world_id: str) -> list[RuleRuntimeStatus]:
-        """Inspect per-rule enabled status, resolved parameters, DAG links, and dirty chunks."""
+        """Inspect per-rule enabled status, input bindings, DAG links, and dirty chunks."""
         with self._repo.snapshot_session() as repo:
             world = repo.get_world(world_id)
             active_list = repo.list_active_chunks(world_id)
@@ -263,15 +428,38 @@ class SimulationRunner:
             configs_by_id = {rc.rule_id: rc for rc in repo.list_rule_configs(world_id)}
             cache_rows = repo.list_derived_cache_metadata(world_id)
 
-            # Group cache rows by (layer_id, cx, cy)
+            all_archs = repo.list_archetypes(world_id)
+            archetypes_by_ver = {
+                (a.archetype_id, a.archetype_version): a for a in all_archs
+            }
+            latest_arch_by_id: dict[str, RegisteredArchetype] = {}
+            for a in all_archs:
+                cur = latest_arch_by_id.get(a.archetype_id)
+                if cur is None or a.archetype_version > cur.archetype_version:
+                    latest_arch_by_id[a.archetype_id] = a
+            defs_by_ver = {
+                (d.definition_id, d.definition_version): d
+                for d in repo.list_definitions(
+                    world_id, include_archived=True, include_retracted=True
+                )
+            }
+
             cache_by_layer_chunk: dict[tuple[str, int, int], dict[str, Any]] = {
                 (str(r["layer_id"]), int(r["cx"]), int(r["cy"])): r for r in cache_rows
             }
+            existing_derived_layers_by_rule: dict[str, set[str]] = {}
+            for ly in repo.list_raster_layers(world_id):
+                if ly.kind == "derived" and ly.producing_rule_id:
+                    existing_derived_layers_by_rule.setdefault(ly.producing_rule_id, set()).add(
+                        ly.layer_id
+                    )
 
             resolved_params_by_rule: dict[str, dict[str, RuleParameterValue]] = {}
             enabled_by_rule: dict[str, bool] = {}
             target_layers_by_rule: dict[str, list[str]] = {}
             produces_rasters_by_rule: dict[str, bool] = {}
+            needs_layer_sync_by_rule: dict[str, bool] = {}
+            input_bindings_by_rule: dict[str, list[InputBindingStatus]] = {}
 
             for rid in self._dag.topological_order():
                 plugin = self._registry.get(rid)
@@ -280,14 +468,21 @@ class SimulationRunner:
                 raw_params = dict(rc.parameters) if rc is not None else None
                 ctx = self._build_read_context(repo, world_id, plugin, raw_params)
                 resolved_params_by_rule[rid] = ctx.parameters
+                input_bindings_by_rule[rid] = _compute_input_bindings(plugin, ctx)
                 specs = plugin.target_layer_specs(ctx)
-                target_layers_by_rule[rid] = [s.layer_id for s in specs]
-                produces_rasters_by_rule[rid] = any(
+                lids = [s.layer_id for s in specs]
+                target_layers_by_rule[rid] = lids
+                produces_rasters = any(
                     o.kind in ("raster_layer", "raster_layer_prefix")
                     for o in plugin.metadata.outputs
                 )
+                produces_rasters_by_rule[rid] = produces_rasters
+                needs_layer_sync_by_rule[rid] = (
+                    set(lids) != existing_derived_layers_by_rule.get(rid, set())
+                    if produces_rasters
+                    else False
+                )
 
-            # Find last simulation event seq per non-raster rule (e.g. eco.plant_instance_check)
             all_events = repo.list_events(world_id)
             events_by_seq = {ev.seq: ev for ev in all_events}
             last_sim_seq_by_rule: dict[str, int] = {}
@@ -297,7 +492,6 @@ class SimulationRunner:
                     if ev_rid:
                         last_sim_seq_by_rule[ev_rid] = ev.seq
 
-            # Determine initial missing/stale chunks and earliest computed_at_event_seq per rule
             base_dirty_by_rule: dict[str, set[tuple[int, int]]] = {
                 rid: set() for rid in self._dag.topological_order()
             }
@@ -338,17 +532,18 @@ class SimulationRunner:
                     )
                 else:
                     last_seq = last_sim_seq_by_rule.get(rid)
-                    min_clean_seq_by_rule[rid] = last_seq
+                    # Check if rule_configs changed parameters after last_seq
+                    rc = configs_by_id.get(rid)
+                    if rc is not None and (last_seq is None or rc.updated_event_seq > last_seq):
+                        min_clean_seq_by_rule[rid] = None
+                    else:
+                        min_clean_seq_by_rule[rid] = last_seq
                     max_computed_seq_by_rule[rid] = last_seq
 
-            # Propagate exact event changes after each rule's clean watermark!
-            known_clean_seqs = [
-                s for s in min_clean_seq_by_rule.values() if s is not None
-            ]
+            known_clean_seqs = [s for s in min_clean_seq_by_rule.values() if s is not None]
             earliest_seq = min(known_clean_seqs) if known_clean_seqs else 0
             recent_events = [ev for ev in all_events if ev.seq > earliest_seq]
 
-            # Evaluate event-by-event so a chunk recomputed at seq=20 is NOT re-dirtied by seq=15!
             entity_dirty_by_rule: dict[str, bool] = {
                 rid: (not produces_rasters_by_rule[rid] and min_clean_seq_by_rule[rid] is None)
                 for rid in self._dag.topological_order()
@@ -356,11 +551,29 @@ class SimulationRunner:
 
             for ev in recent_events:
                 ev_changes = _extract_event_changes(
-                    ev, events_by_seq, repo, world_id, world.chunk_size_m
+                    ev,
+                    events_by_seq,
+                    repo,
+                    world_id,
+                    world.chunk_size_m,
+                    archetypes_by_ver,
+                    latest_arch_by_id,
+                    defs_by_ver,
                 )
                 if not ev_changes:
                     continue
 
+                # 1. Direct entity-rule dirtying (independent of active_chunks, so instances in
+                #    uncharted chunks ALWAYS dirty eco.plant_instance_check!)
+                for rid in self._dag.topological_order():
+                    if not produces_rasters_by_rule[rid]:
+                        last_seq = min_clean_seq_by_rule.get(rid) or 0
+                        if last_seq < ev.seq and any(
+                            self._dag.change_matches_rule(ch, rid) for ch in ev_changes
+                        ):
+                            entity_dirty_by_rule[rid] = True
+
+                # 2. Spatial raster-rule cross-chunk halo invalidation
                 if active_set:
                     ev_dirty = self._dag.compute_dirty_chunks(
                         changes=ev_changes,
@@ -368,63 +581,105 @@ class SimulationRunner:
                         active_chunks=active_set,
                         rule_parameters=resolved_params_by_rule,
                     )
-                else:
-                    # Even with zero active chunks, global/entity edits can affect entity rules
-                    ev_dirty = self._dag.compute_dirty_chunks(
-                        changes=ev_changes,
-                        chunk_size_m=world.chunk_size_m,
-                        active_chunks={(0, 0)},
-                        rule_parameters=resolved_params_by_rule,
-                    )
+                    for rid, hit_chunks in ev_dirty.items():
+                        if produces_rasters_by_rule[rid]:
+                            lids = target_layers_by_rule[rid]
+                            for cx, cy in hit_chunks:
+                                for lid in lids:
+                                    row = cache_by_layer_chunk.get((lid, cx, cy))
+                                    row_seq = (
+                                        int(row["computed_at_event_seq"])
+                                        if row is not None
+                                        and row["computed_at_event_seq"] is not None
+                                        else 0
+                                    )
+                                    if row_seq < ev.seq:
+                                        base_dirty_by_rule[rid].add((cx, cy))
+                        else:
+                            last_seq = min_clean_seq_by_rule.get(rid) or 0
+                            if last_seq < ev.seq:
+                                entity_dirty_by_rule[rid] = True
 
-                for rid, hit_chunks in ev_dirty.items():
-                    plugin = self._registry.get(rid)
-                    if produces_rasters_by_rule[rid]:
-                        lids = target_layers_by_rule[rid]
-                        for cx, cy in hit_chunks:
-                            if (cx, cy) not in active_set:
-                                continue
-                            # Mark dirty if ANY target layer of this rule was computed BEFORE ev.seq
-                            for lid in lids:
-                                row = cache_by_layer_chunk.get((lid, cx, cy))
-                                row_seq = (
-                                    int(row["computed_at_event_seq"])
-                                    if row is not None and row["computed_at_event_seq"] is not None
-                                    else 0
-                                )
-                                if row_seq < ev.seq:
-                                    base_dirty_by_rule[rid].add((cx, cy))
-                    else:
-                        last_seq = min_clean_seq_by_rule.get(rid) or 0
-                        if last_seq < ev.seq:
-                            entity_dirty_by_rule[rid] = True
-
-            # Finally, propagate base_dirty_by_rule transitively down the DAG
+            # Propagate dirty chunks AND computed_at_event_seq watermarks transitively down the DAG
             final_dirty: dict[str, set[tuple[int, int]]] = {
                 rid: set(base_dirty_by_rule[rid]) for rid in self._dag.topological_order()
             }
             for rid in self._dag.topological_order():
                 plugin = self._registry.get(rid)
                 halo_m = plugin.effective_halo_meters(resolved_params_by_rule[rid])
+                down_lids = target_layers_by_rule[rid]
+
                 for up_id in self._dag.direct_upstream(rid):
                     up_chunks = final_dirty[up_id]
-                    if not up_chunks:
-                        continue
+                    up_lids = target_layers_by_rule[up_id]
+                    up_max_seq = max_computed_seq_by_rule.get(up_id) or 0
+
                     if not produces_rasters_by_rule[rid]:
-                        entity_dirty_by_rule[rid] = True
+                        down_clean_seq = min_clean_seq_by_rule.get(rid) or 0
+                        if (
+                            up_chunks
+                            or needs_layer_sync_by_rule.get(up_id, False)
+                            or up_max_seq > down_clean_seq
+                        ):
+                            entity_dirty_by_rule[rid] = True
                         continue
-                    if halo_m == 0.0:
-                        final_dirty[rid].update(up_chunks)
-                    else:
-                        for ucx, ucy in up_chunks:
-                            cb = chunk_bounds(ucx, ucy, world.chunk_size_m).expanded(halo_m)
-                            for acx, acy in active_set:
-                                if cb.intersects(chunk_bounds(acx, acy, world.chunk_size_m)):
-                                    final_dirty[rid].add((acx, acy))
+
+                    # Propagate dirty upstream chunks
+                    if up_chunks:
+                        if halo_m == 0.0:
+                            final_dirty[rid].update(up_chunks)
+                        else:
+                            for ucx, ucy in up_chunks:
+                                cb = chunk_bounds(ucx, ucy, world.chunk_size_m).expanded(halo_m)
+                                for acx, acy in active_set:
+                                    if cb.intersects(chunk_bounds(acx, acy, world.chunk_size_m)):
+                                        final_dirty[rid].add((acx, acy))
+
+                    # Also check watermark skew (e.g. upstream recomputed after cache GC)
+                    if produces_rasters_by_rule[up_id] and up_lids and down_lids:
+                        for ucx, ucy in active_list:
+                            up_chunk_seq = max(
+                                (
+                                    int(cache_by_layer_chunk[(ulid, ucx, ucy)]["computed_at_event_seq"])
+                                    for ulid in up_lids
+                                    if (ulid, ucx, ucy) in cache_by_layer_chunk
+                                    and cache_by_layer_chunk[(ulid, ucx, ucy)][
+                                        "computed_at_event_seq"
+                                    ]
+                                    is not None
+                                ),
+                                default=0,
+                            )
+                            if up_chunk_seq <= 0:
+                                continue
+                            affected_down = (
+                                [(ucx, ucy)]
+                                if halo_m == 0.0
+                                else [
+                                    (acx, acy)
+                                    for acx, acy in active_list
+                                    if chunk_bounds(ucx, ucy, world.chunk_size_m)
+                                    .expanded(halo_m)
+                                    .intersects(chunk_bounds(acx, acy, world.chunk_size_m))
+                                ]
+                            )
+                            for dcx, dcy in affected_down:
+                                for dlid in down_lids:
+                                    drow = cache_by_layer_chunk.get((dlid, dcx, dcy))
+                                    dseq = (
+                                        int(drow["computed_at_event_seq"])
+                                        if drow is not None
+                                        and drow["computed_at_event_seq"] is not None
+                                        else 0
+                                    )
+                                    if dseq < up_chunk_seq:
+                                        final_dirty[rid].add((dcx, dcy))
 
             statuses: list[RuleRuntimeStatus] = []
             for rid in self._dag.topological_order():
                 plugin = self._registry.get(rid)
+                ib = input_bindings_by_rule[rid]
+                has_unbound = any(b.status == "unbound" for b in ib)
                 statuses.append(
                     RuleRuntimeStatus(
                         rule_id=rid,
@@ -434,7 +689,10 @@ class SimulationRunner:
                         enabled=enabled_by_rule[rid],
                         halo_meters=plugin.effective_halo_meters(resolved_params_by_rule[rid]),
                         parameters=resolved_params_by_rule[rid],
+                        input_bindings=ib,
+                        has_unbound_inputs=has_unbound,
                         dirty_chunks=sorted(final_dirty[rid]),
+                        needs_layer_sync=needs_layer_sync_by_rule[rid],
                         needs_entity_evaluation=entity_dirty_by_rule[rid],
                         direct_upstream=self._dag.direct_upstream(rid),
                         direct_downstream=self._dag.direct_downstream(rid),
@@ -470,19 +728,7 @@ class SimulationRunner:
 
             if only_dirty:
                 if produces_rasters:
-                    # Also check if stale suitability layers need pruning
-                    with self._repo.snapshot_session() as snap_repo:
-                        check_ctx = self._build_read_context(
-                            snap_repo, world_id, plugin, st.parameters
-                        )
-                        active_spec_ids = {s.layer_id for s in plugin.target_layer_specs(check_ctx)}
-                        existing_rule_layers = {
-                            ly.layer_id
-                            for ly in snap_repo.list_raster_layers(world_id)
-                            if ly.kind == "derived" and ly.producing_rule_id == rid
-                        }
-                        needs_layer_sync = active_spec_ids != existing_rule_layers
-                    if not st.dirty_chunks and not needs_layer_sync:
+                    if not st.dirty_chunks and not st.needs_layer_sync:
                         continue
                     target_chunks = st.dirty_chunks
                 else:
@@ -582,9 +828,7 @@ class SimulationRunner:
             cmd_res = self._bus.execute(cmd)
             executed_runs.append(cmd_res.data)
 
-            # Refresh statuses if downstream rules depend on newly updated outputs
-            if not produces_rasters:
-                continue
+            # Re-inspect statuses so downstream rules see updated watermarks & layers
             statuses = {s.rule_id: s for s in self.inspect_rule_states(world_id)}
 
         return executed_runs
@@ -612,33 +856,35 @@ class SimulationRunner:
                         "instance_id and field_name are required for instance_property explain"
                     )
                 inst = repo.get_instance(world_id, target.instance_id)
-                if inst.is_singleton and target.field_name == "seasons":
-                    return self._explain_singleton_seasons(repo, world_id, inst.instance_id, target)
                 arch = repo.get_archetype(world_id, inst.archetype_id, inst.archetype_version)
                 fspec = next(
                     (f for f in arch.spec.instance_fields if f.name == target.field_name), None
                 )
+                if (
+                    inst.is_singleton
+                    and fspec is not None
+                    and fspec.semantics == FieldSemantic.SEASONS
+                ):
+                    return self._explain_singleton_seasons(repo, world_id, inst.instance_id, target)
                 plugin = None
                 if fspec is not None and fspec.derived_by_rule is not None:
                     plugin = self._registry.find(fspec.derived_by_rule)
-                if plugin is None:
-                    plugin = self._registry.find_producer_for_instance_property(target.field_name)
+                if plugin is None and fspec is not None and fspec.semantics is not None:
+                    plugin = self._registry.find_producer_for_instance_semantic(fspec.semantics)
                 if plugin is None:
                     raise NotFoundError(
                         f"No RulePlugin registered for instance property '{target.field_name}'"
                     )
             elif target.target_kind == "singleton_field":
-                if target.field_name == "seasons":
+                if target.field_name == "seasons" or self._is_seasons_field(
+                    repo, world_id, target.instance_id, target.field_name
+                ):
                     return self._explain_singleton_seasons(
                         repo, world_id, target.instance_id, target
                     )
-                plugin = self._registry.find_producer_for_singleton_field(
-                    target.field_name or ""
+                raise NotFoundError(
+                    f"No RulePlugin registered for singleton field '{target.field_name}'"
                 )
-                if plugin is None:
-                    raise NotFoundError(
-                        f"No RulePlugin registered for singleton field '{target.field_name}'"
-                    )
             else:
                 raise NotFoundError(f"Unsupported explain target_kind: {target.target_kind}")
 
@@ -649,6 +895,27 @@ class SimulationRunner:
             dependents = self._dag.downstream_dependents_summary(plugin.metadata.rule_id)
             return trace.model_copy(update={"downstream_dependents": dependents})
 
+    def _is_seasons_field(
+        self,
+        repo: ReadRepository,
+        world_id: str,
+        instance_id: str | None,
+        field_name: str | None,
+    ) -> bool:
+        if not field_name:
+            return False
+        candidates = (
+            [repo.get_instance(world_id, instance_id)]
+            if instance_id is not None
+            else repo.list_instances(world_id, only_singletons=True)
+        )
+        for inst in candidates:
+            arch = repo.get_archetype(world_id, inst.archetype_id, inst.archetype_version)
+            for f in arch.spec.instance_fields:
+                if f.name == field_name and f.semantics == FieldSemantic.SEASONS:
+                    return True
+        return False
+
     def _explain_singleton_seasons(
         self,
         repo: ReadRepository,
@@ -656,45 +923,53 @@ class SimulationRunner:
         instance_id: str | None,
         target: ExplainTarget,
     ) -> ExplainTrace:
-        if instance_id is not None:
-            inst = repo.get_instance(world_id, instance_id)
-        else:
-            singletons = [
-                s
-                for s in repo.list_instances(world_id, only_singletons=True)
-                if "seasons" in s.properties
-            ]
-            if not singletons:
-                raise NotFoundError("No singleton carrying 'seasons' found in world")
-            inst = singletons[0]
+        singletons = (
+            [repo.get_instance(world_id, instance_id)]
+            if instance_id is not None
+            else repo.list_instances(world_id, only_singletons=True)
+        )
+        inst = None
+        arch = None
+        for cand in singletons:
+            cand_arch = repo.get_archetype(world_id, cand.archetype_id, cand.archetype_version)
+            if any(f.semantics == FieldSemantic.SEASONS for f in cand_arch.spec.instance_fields):
+                inst = cand
+                arch = cand_arch
+                break
+        if inst is None or arch is None:
+            raise NotFoundError("No singleton declaring semantics='seasons' found in world")
 
-        days_pv = inst.properties.get("days_per_year")
-        tilt_pv = inst.properties.get("axial_tilt_deg")
-        lat_pv = inst.properties.get("reference_latitude_deg")
-        seasons_pv = inst.properties.get("seasons")
+        sem_to_field = {
+            f.semantics: f for f in arch.spec.instance_fields if f.semantics is not None
+        }
+        days_f = sem_to_field.get(FieldSemantic.DAYS_PER_YEAR)
+        tilt_f = sem_to_field.get(FieldSemantic.AXIAL_TILT)
+        lat_f = sem_to_field.get(FieldSemantic.REFERENCE_LATITUDE)
+        seasons_f = sem_to_field[FieldSemantic.SEASONS]
+
+        days_pv = inst.properties.get(days_f.name) if days_f else None
+        tilt_pv = inst.properties.get(tilt_f.name) if tilt_f else None
+        lat_pv = inst.properties.get(lat_f.name) if lat_f else None
+        seasons_pv = inst.properties.get(seasons_f.name)
+
+        def _mk_term(sem: FieldSemantic, f_obj: Any, pv_obj: Any, unit: str) -> ExplainInputTerm:
+            fname = f_obj.name if f_obj else sem.value
+            return ExplainInputTerm(
+                name=sem.value,
+                source=f"singleton:{arch.archetype_id}@v{arch.archetype_version}.{fname}",
+                epistemic_state=pv_obj.epistemic_state if pv_obj else EpistemicState.UNKNOWN,
+                value=pv_obj.value if pv_obj else None,
+                si_unit=unit,
+                note=(
+                    f"Matched field '{fname}' on singleton '{arch.archetype_id}@v{arch.archetype_version}' "
+                    f"declaring semantics '{sem.value}'"
+                ),
+            )
 
         inputs = [
-            ExplainInputTerm(
-                name="days_per_year",
-                source=f"singleton:{inst.archetype_id}.days_per_year",
-                epistemic_state=days_pv.epistemic_state if days_pv else EpistemicState.UNKNOWN,
-                value=days_pv.value if days_pv else None,
-                si_unit="day",
-            ),
-            ExplainInputTerm(
-                name="axial_tilt_deg",
-                source=f"singleton:{inst.archetype_id}.axial_tilt_deg",
-                epistemic_state=tilt_pv.epistemic_state if tilt_pv else EpistemicState.UNKNOWN,
-                value=tilt_pv.value if tilt_pv else None,
-                si_unit="deg",
-            ),
-            ExplainInputTerm(
-                name="reference_latitude_deg",
-                source=f"singleton:{inst.archetype_id}.reference_latitude_deg",
-                epistemic_state=lat_pv.epistemic_state if lat_pv else EpistemicState.UNKNOWN,
-                value=lat_pv.value if lat_pv else None,
-                si_unit="deg",
-            ),
+            _mk_term(FieldSemantic.DAYS_PER_YEAR, days_f, days_pv, "day"),
+            _mk_term(FieldSemantic.AXIAL_TILT, tilt_f, tilt_pv, "deg"),
+            _mk_term(FieldSemantic.REFERENCE_LATITUDE, lat_f, lat_pv, "deg"),
         ]
 
         ready = (
@@ -734,7 +1009,7 @@ class SimulationRunner:
             epistemic_state=eff_state,
             effective_value=eff_val,
             summary=(
-                "Single-authority seasonal cycle derived from axial tilt, latitude, and orbital year length"
+                "Single-authority seasonal cycle derived from axial_tilt, reference_latitude, and days_per_year"
                 + (" (pinned author override active)." if is_pinned else ".")
             ),
             inputs=inputs,

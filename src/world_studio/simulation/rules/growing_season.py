@@ -10,6 +10,7 @@ import numpy as np
 
 from world_studio.core.types import EpistemicState
 from world_studio.schemas_entities.models import RuleParameterSpec, RuleParameterType
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.simulation.plugin import (
     DerivedChunkResult,
     DerivedLayerSpec,
@@ -24,6 +25,7 @@ from world_studio.simulation.plugin import (
     RuleMetadata,
     RulePlugin,
     RuleReadContext,
+    SingletonSemanticBinding,
     UpdateMode,
 )
 from world_studio.spatial.coords import chunk_cell_center, world_to_chunk_cell
@@ -34,61 +36,47 @@ _SEASON_SAMPLES = 32
 
 
 def _season_temp_factor(entry: dict[str, Any]) -> float:
+    """Read explicit numeric temp_offset_factor from season entry (defaults to 0.0 if omitted)."""
     raw = entry.get("temp_offset_factor")
-    if isinstance(raw, (int, float)):
+    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
         return float(raw)
-    sid = str(entry.get("season_id", entry.get("name", ""))).lower()
-    if "summer" in sid or "warm" in sid or "dry" in sid:
-        return 1.0
-    if "winter" in sid or "cold" in sid or "frost" in sid:
-        return -1.0
     return 0.0
 
 
 def _build_orbital_offset_curve(
-    seasons: list[dict[str, Any]] | None,
+    seasons: list[dict[str, Any]],
     *,
     days_per_year: float,
-    latitude_deg: float,
 ) -> np.ndarray:
     """Build normalized orbital temperature offset samples in [-1, +1] weighted by season durations."""
-    if seasons:
-        samples: list[float] = []
-        weights: list[float] = []
-        n_seasons = len(seasons)
-        factors = [_season_temp_factor(s) for s in seasons]
-        for idx, s in enumerate(seasons):
-            dur = max(0.0, float(s.get("duration_days", 0.0)))
-            if dur <= 0.0:
-                continue
-            prev_f = factors[(idx - 1) % n_seasons]
-            cur_f = factors[idx]
-            next_f = factors[(idx + 1) % n_seasons]
-            # Smooth sub-season interpolation across _SEASON_SAMPLES points per season
-            us = (np.arange(_SEASON_SAMPLES, dtype=np.float64) + 0.5) / _SEASON_SAMPLES
-            left_edge = 0.5 * (prev_f + cur_f)
-            right_edge = 0.5 * (cur_f + next_f)
-            for u in us:
-                val = (
-                    (1.0 - u) * (1.0 - u) * left_edge
-                    + 2.0 * (1.0 - u) * u * cur_f
-                    + u * u * right_edge
-                )
-                samples.append(val)
-                weights.append(dur / (_SEASON_SAMPLES * days_per_year))
-        if samples and sum(weights) > 0.0:
-            w_arr = np.asarray(weights, dtype=np.float64)
-            w_arr /= w_arr.sum()
-            # Stack (offset, weight) rows
-            return np.stack([np.asarray(samples, dtype=np.float64), w_arr], axis=0)
+    samples: list[float] = []
+    weights: list[float] = []
+    n_seasons = len(seasons)
+    factors = [_season_temp_factor(s) for s in seasons]
+    for idx, s in enumerate(seasons):
+        dur = max(0.0, float(s.get("duration_days", 0.0)))
+        if dur <= 0.0:
+            continue
+        prev_f = factors[(idx - 1) % n_seasons]
+        cur_f = factors[idx]
+        next_f = factors[(idx + 1) % n_seasons]
+        us = (np.arange(_SEASON_SAMPLES, dtype=np.float64) + 0.5) / _SEASON_SAMPLES
+        left_edge = 0.5 * (prev_f + cur_f)
+        right_edge = 0.5 * (cur_f + next_f)
+        for u in us:
+            val = (
+                (1.0 - u) * (1.0 - u) * left_edge
+                + 2.0 * (1.0 - u) * u * cur_f
+                + u * u * right_edge
+            )
+            samples.append(val)
+            weights.append(dur / (_SEASON_SAMPLES * days_per_year))
 
-    # Fallback pure orbital sinusoid when seasons list is omitted
-    sign = 1.0 if latitude_deg >= 0.0 else -1.0
-    m = 128
-    phases = 2.0 * math.pi * (np.arange(m, dtype=np.float64) + 0.5) / m
-    offsets = sign * np.sin(phases)
-    weights_u = np.full(m, 1.0 / m, dtype=np.float64)
-    return np.stack([offsets, weights_u], axis=0)
+    w_arr = np.asarray(weights, dtype=np.float64)
+    w_sum = float(w_arr.sum())
+    if w_sum > 0.0:
+        w_arr /= w_sum
+    return np.stack([np.asarray(samples, dtype=np.float64), w_arr], axis=0)
 
 
 class GrowingSeasonRule(RulePlugin):
@@ -99,19 +87,19 @@ class GrowingSeasonRule(RulePlugin):
         version="1.0.0",
         display_name="Growing Season Length",
         description=(
-            "Derives frost-free growing-season days per world year from astronomical calendar "
-            "length, seasons, reference latitude, regional baseline temperature/amplitude, and "
-            "cell elevation lapse cooling."
+            "Derives frost-free growing-season days per world year from explicit singleton "
+            "semantics (days_per_year, seasons, reference_latitude, mean_annual_temp, "
+            "seasonal_temp_amplitude, lapse_rate) and cell elevation—with zero silent defaults."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=0.0,
         inputs=[
-            InputRef(kind="singleton_field", key="days_per_year"),
-            InputRef(kind="singleton_field", key="seasons"),
-            InputRef(kind="singleton_field", key="reference_latitude_deg"),
-            InputRef(kind="singleton_field", key="mean_annual_temp_k"),
-            InputRef(kind="singleton_field", key="seasonal_temp_amplitude_k"),
-            InputRef(kind="singleton_field", key="lapse_rate_k_per_m"),
+            InputRef(kind="singleton_semantic", key="days_per_year"),
+            InputRef(kind="singleton_semantic", key="seasons"),
+            InputRef(kind="singleton_semantic", key="reference_latitude"),
+            InputRef(kind="singleton_semantic", key="mean_annual_temp"),
+            InputRef(kind="singleton_semantic", key="seasonal_temp_amplitude"),
+            InputRef(kind="singleton_semantic", key="lapse_rate"),
             InputRef(kind="raster_layer", key="elevation"),
         ],
         outputs=[
@@ -136,16 +124,6 @@ class GrowingSeasonRule(RulePlugin):
                 max_value=310.0,
                 description="Daily mean temperature threshold required for active plant growth (default 5 °C / 278.15 K).",
             ),
-            RuleParameterSpec(
-                name="default_lapse_rate_k_per_m",
-                label="Fallback Elevation Lapse Rate",
-                param_type=RuleParameterType.FLOAT,
-                default=0.0065,
-                si_unit="K/m",
-                display_unit="K/km",
-                min_value=0.0,
-                max_value=0.05,
-            ),
         ],
     )
 
@@ -154,11 +132,10 @@ class GrowingSeasonRule(RulePlugin):
         return self._META
 
     def target_layer_specs(self, ctx: RuleReadContext) -> list[DerivedLayerSpec]:
-        _, days_pv = ctx.get_singleton_field("days_per_year")
+        days_bind = ctx.get_singleton_semantic(FieldSemantic.DAYS_PER_YEAR)
         max_days = (
-            float(days_pv.value)
-            if days_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(days_pv.value, (int, float))
+            float(days_bind.provenance.value)
+            if days_bind.is_known and isinstance(days_bind.provenance.value, (int, float))
             else None
         )
         return [
@@ -173,31 +150,36 @@ class GrowingSeasonRule(RulePlugin):
         ]
 
     def _read_fundamentals(self, ctx: RuleReadContext) -> dict[str, Any]:
-        d_arch, days_pv = ctx.get_singleton_field("days_per_year")
-        l_arch, lat_pv = ctx.get_singleton_field("reference_latitude_deg")
-        s_arch, seasons_pv = ctx.get_singleton_field("seasons")
-        t_arch, temp_pv = ctx.get_singleton_field("mean_annual_temp_k")
-        a_arch, amp_pv = ctx.get_singleton_field("seasonal_temp_amplitude_k")
-        g_arch, lapse_pv = ctx.get_singleton_field("lapse_rate_k_per_m")
+        days = ctx.get_singleton_semantic(FieldSemantic.DAYS_PER_YEAR)
+        lat = ctx.get_singleton_semantic(FieldSemantic.REFERENCE_LATITUDE)
+        seasons = ctx.get_singleton_semantic(FieldSemantic.SEASONS)
+        temp = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
+        amp = ctx.get_singleton_semantic(FieldSemantic.SEASONAL_TEMP_AMPLITUDE)
+        lapse = ctx.get_singleton_semantic(FieldSemantic.LAPSE_RATE)
 
         ready = (
-            days_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(days_pv.value, (int, float))
-            and lat_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(lat_pv.value, (int, float))
-            and temp_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(temp_pv.value, (int, float))
-            and amp_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(amp_pv.value, (int, float))
+            days.is_known
+            and isinstance(days.provenance.value, (int, float))
+            and lat.is_known
+            and isinstance(lat.provenance.value, (int, float))
+            and seasons.is_known
+            and isinstance(seasons.provenance.value, list)
+            and len(seasons.provenance.value) > 0
+            and temp.is_known
+            and isinstance(temp.provenance.value, (int, float))
+            and amp.is_known
+            and isinstance(amp.provenance.value, (int, float))
+            and lapse.is_known
+            and isinstance(lapse.provenance.value, (int, float))
         )
         return {
             "ready": ready,
-            "days": (d_arch, days_pv),
-            "lat": (l_arch, lat_pv),
-            "seasons": (s_arch, seasons_pv),
-            "temp": (t_arch, temp_pv),
-            "amp": (a_arch, amp_pv),
-            "lapse": (g_arch, lapse_pv),
+            "days": days,
+            "lat": lat,
+            "seasons": seasons,
+            "temp": temp,
+            "amp": amp,
+            "lapse": lapse,
         }
 
     def evaluate(
@@ -231,34 +213,19 @@ class GrowingSeasonRule(RulePlugin):
                 ],
             )
 
-        days_per_year = float(f["days"][1].value)
-        lat_deg = float(f["lat"][1].value)
-        base_temp_k = float(f["temp"][1].value)
-        amp_k = float(f["amp"][1].value)
-        lapse_pv = f["lapse"][1]
-        lapse_k_per_m = (
-            float(lapse_pv.value)
-            if lapse_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(lapse_pv.value, (int, float))
-            else float(ctx.parameters["default_lapse_rate_k_per_m"])
-        )
+        days_per_year = float(f["days"].provenance.value)
+        lat_deg = float(f["lat"].provenance.value)
+        base_temp_k = float(f["temp"].provenance.value)
+        amp_k = float(f["amp"].provenance.value)
+        lapse_k_per_m = float(f["lapse"].provenance.value)
         frost_k = float(ctx.parameters["frost_threshold_k"])
-
-        seasons_pv = f["seasons"][1]
-        seasons_list = (
-            seasons_pv.value
-            if seasons_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(seasons_pv.value, list)
-            else None
-        )
+        seasons_list: list[dict[str, Any]] = f["seasons"].provenance.value
 
         lat_factor = 0.5 + 0.5 * math.sin(math.radians(min(90.0, abs(lat_deg))))
         eff_amp_k = amp_k * lat_factor
-        curve = _build_orbital_offset_curve(
-            seasons_list, days_per_year=days_per_year, latitude_deg=lat_deg
-        )
-        offsets = curve[0]  # shape (M,)
-        weights = curve[1]  # shape (M,)
+        curve = _build_orbital_offset_curve(seasons_list, days_per_year=days_per_year)
+        offsets = curve[0]
+        weights = curve[1]
 
         results: list[DerivedChunkResult] = []
         for cx, cy in chunks:
@@ -269,8 +236,7 @@ class GrowingSeasonRule(RulePlugin):
             out_vals = np.zeros((n, n), dtype=np.float32)
             if np.any(valid):
                 z = elev_tile.values[valid].astype(np.float64)
-                local_mean_k = base_temp_k - lapse_k_per_m * z  # shape (K,)
-                # Broadcast (K, 1) + eff_amp_k * (1, M) -> (K, M)
+                local_mean_k = base_temp_k - lapse_k_per_m * z
                 daily_temps = local_mean_k[:, None] + eff_amp_k * offsets[None, :]
                 warm_frac = (daily_temps >= frost_k).astype(np.float64) @ weights
                 out_vals[valid] = np.clip(warm_frac * days_per_year, 0.0, days_per_year).astype(
@@ -298,65 +264,36 @@ class GrowingSeasonRule(RulePlugin):
             "growing_season_days", cell_x, cell_y
         )
 
-        def _src(arch: str | None, key: str) -> str:
-            return f"singleton:{arch}.{key}" if arch else f"singleton:{key}"
-
-        seasons_pv = f["seasons"][1]
+        seasons_bind: SingletonSemanticBinding = f["seasons"]
         seasons_summary = (
             [
                 f"{s.get('name', s.get('season_id'))} ({s.get('duration_days')} d)"
-                for s in seasons_pv.value
+                for s in seasons_bind.provenance.value
                 if isinstance(s, dict)
             ]
-            if seasons_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(seasons_pv.value, list)
+            if seasons_bind.is_known and isinstance(seasons_bind.provenance.value, list)
             else None
         )
 
+        def _sem_term(
+            bind: SingletonSemanticBinding, unit: str | None, override_val: Any = ...
+        ) -> ExplainInputTerm:
+            return ExplainInputTerm(
+                name=bind.semantic.value,
+                source=bind.source_label,
+                epistemic_state=bind.provenance.epistemic_state,
+                value=bind.provenance.value if override_val is ... else override_val,
+                si_unit=unit,
+                note=bind.provenance_note,
+            )
+
         inputs = [
-            ExplainInputTerm(
-                name="days_per_year",
-                source=_src(f["days"][0], "days_per_year"),
-                epistemic_state=f["days"][1].epistemic_state,
-                value=f["days"][1].value,
-                si_unit="day",
-            ),
-            ExplainInputTerm(
-                name="reference_latitude_deg",
-                source=_src(f["lat"][0], "reference_latitude_deg"),
-                epistemic_state=f["lat"][1].epistemic_state,
-                value=f["lat"][1].value,
-                si_unit="deg",
-            ),
-            ExplainInputTerm(
-                name="seasons",
-                source=_src(f["seasons"][0], "seasons"),
-                epistemic_state=seasons_pv.epistemic_state,
-                value=seasons_summary,
-                note="Single-authority seasonal cycle",
-            ),
-            ExplainInputTerm(
-                name="mean_annual_temp_k",
-                source=_src(f["temp"][0], "mean_annual_temp_k"),
-                epistemic_state=f["temp"][1].epistemic_state,
-                value=f["temp"][1].value,
-                si_unit="K",
-            ),
-            ExplainInputTerm(
-                name="seasonal_temp_amplitude_k",
-                source=_src(f["amp"][0], "seasonal_temp_amplitude_k"),
-                epistemic_state=f["amp"][1].epistemic_state,
-                value=f["amp"][1].value,
-                si_unit="K",
-            ),
-            ExplainInputTerm(
-                name="lapse_rate_k_per_m",
-                source=_src(f["lapse"][0], "lapse_rate_k_per_m"),
-                epistemic_state=f["lapse"][1].epistemic_state,
-                value=f["lapse"][1].value,
-                si_unit="K/m",
-                note="Falls back to default_lapse_rate_k_per_m parameter when unknown",
-            ),
+            _sem_term(f["days"], "day"),
+            _sem_term(f["lat"], "deg"),
+            _sem_term(seasons_bind, None, seasons_summary),
+            _sem_term(f["temp"], "K"),
+            _sem_term(f["amp"], "dK"),
+            _sem_term(f["lapse"], "K/m"),
             ExplainInputTerm(
                 name="elevation",
                 source=f"raster:elevation@({cell_x:.1f}, {cell_y:.1f})",
@@ -373,6 +310,18 @@ class GrowingSeasonRule(RulePlugin):
             or elev_state == EpistemicState.UNKNOWN
             or elev_val is None
         ):
+            missing: list[str] = []
+            if not ctx.is_chunk_active(cx, cy):
+                missing.append(f"chunk ({cx}, {cy}) is uncharted")
+            for key in ("days", "lat", "seasons", "temp", "amp", "lapse"):
+                b: SingletonSemanticBinding = f[key]
+                if not b.is_bound:
+                    missing.append(f"singleton semantic '{b.semantic.value}' is unbound")
+                elif not b.is_known:
+                    missing.append(f"'{b.semantic.value}' is unknown")
+            if elev_state == EpistemicState.UNKNOWN:
+                missing.append("elevation is unknown")
+
             return ExplainTrace(
                 target=target,
                 producing_rule_id=self._META.rule_id,
@@ -382,7 +331,7 @@ class GrowingSeasonRule(RulePlugin):
                 epistemic_state=EpistemicState.PINNED if is_pinned else EpistemicState.UNKNOWN,
                 effective_value=eff_val if is_pinned else None,
                 si_unit="day",
-                summary="Unknown growing season because required sky/climate fundamentals or elevation are unknown.",
+                summary="Unknown growing season because " + ", ".join(missing) + ".",
                 inputs=inputs,
                 parameters=self.parameter_terms(ctx),
                 intermediate_terms=[],
@@ -397,32 +346,19 @@ class GrowingSeasonRule(RulePlugin):
                 ),
             )
 
-        days_per_year = float(f["days"][1].value)
-        lat_deg = float(f["lat"][1].value)
-        base_temp_k = float(f["temp"][1].value)
-        amp_k = float(f["amp"][1].value)
-        lapse_pv = f["lapse"][1]
-        lapse_k_per_m = (
-            float(lapse_pv.value)
-            if lapse_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(lapse_pv.value, (int, float))
-            else float(ctx.parameters["default_lapse_rate_k_per_m"])
-        )
+        days_per_year = float(f["days"].provenance.value)
+        lat_deg = float(f["lat"].provenance.value)
+        base_temp_k = float(f["temp"].provenance.value)
+        amp_k = float(f["amp"].provenance.value)
+        lapse_k_per_m = float(f["lapse"].provenance.value)
         frost_k = float(ctx.parameters["frost_threshold_k"])
 
         lat_factor = 0.5 + 0.5 * math.sin(math.radians(min(90.0, abs(lat_deg))))
         eff_amp_k = amp_k * lat_factor
         local_mean_k = base_temp_k - lapse_k_per_m * float(elev_val)
 
-        seasons_list = (
-            seasons_pv.value
-            if seasons_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(seasons_pv.value, list)
-            else None
-        )
-        curve = _build_orbital_offset_curve(
-            seasons_list, days_per_year=days_per_year, latitude_deg=lat_deg
-        )
+        seasons_list: list[dict[str, Any]] = seasons_bind.provenance.value  # type: ignore[assignment]
+        curve = _build_orbital_offset_curve(seasons_list, days_per_year=days_per_year)
         daily_temps = local_mean_k + eff_amp_k * curve[0]
         frost_free_frac = float(np.sum((daily_temps >= frost_k).astype(np.float64) * curve[1]))
         sim_days = float(np.float32(min(max(frost_free_frac * days_per_year, 0.0), days_per_year)))
@@ -436,14 +372,14 @@ class GrowingSeasonRule(RulePlugin):
                 label="Elevation-Adjusted Mean Temperature",
                 value=round(local_mean_k, 4),
                 si_unit="K",
-                formula="mean_annual_temp_k - lapse_rate_k_per_m * elevation",
+                formula="mean_annual_temp - lapse_rate * elevation",
             ),
             ExplainIntermediateTerm(
                 name="effective_seasonal_amplitude_k",
                 label="Latitude-Scaled Seasonal Amplitude",
                 value=round(eff_amp_k, 4),
-                si_unit="K",
-                formula="seasonal_temp_amplitude_k * (0.5 + 0.5 * sin(|reference_latitude_deg|))",
+                si_unit="dK",
+                formula="seasonal_temp_amplitude * (0.5 + 0.5 * sin(|reference_latitude|))",
             ),
             ExplainIntermediateTerm(
                 name="warmest_day_temp_k",

@@ -691,7 +691,9 @@ def create_app(
         for st in statuses:
             plugin = registry.get(st.rule_id)
             meta = plugin.metadata.model_dump(mode="json")
-            is_dirty = bool(st.dirty_chunks) or st.needs_entity_evaluation
+            is_dirty = (
+                bool(st.dirty_chunks) or st.needs_layer_sync or st.needs_entity_evaluation
+            )
             if is_dirty and st.enabled:
                 dirty_rule_count += 1
             registered_plugins.append(
@@ -700,8 +702,11 @@ def create_app(
                     "enabled": st.enabled,
                     "effective_halo_meters": st.halo_meters,
                     "resolved_parameters": st.parameters,
+                    "input_bindings": [b.model_dump(mode="json") for b in st.input_bindings],
+                    "has_unbound_inputs": st.has_unbound_inputs,
                     "dirty_chunks": [[cx, cy] for cx, cy in st.dirty_chunks],
                     "dirty_chunk_count": len(st.dirty_chunks),
+                    "needs_layer_sync": st.needs_layer_sync,
                     "needs_entity_evaluation": st.needs_entity_evaluation,
                     "is_dirty": is_dirty,
                     "direct_upstream": st.direct_upstream,

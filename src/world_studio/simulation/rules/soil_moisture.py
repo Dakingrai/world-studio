@@ -8,7 +8,13 @@ from collections.abc import Sequence
 import numpy as np
 
 from world_studio.core.types import EpistemicState
-from world_studio.schemas_entities.models import RuleParameterSpec, RuleParameterType
+from world_studio.schemas_entities.models import (
+    InstanceRecord,
+    RegisteredArchetype,
+    RuleParameterSpec,
+    RuleParameterType,
+)
+from world_studio.schemas_entities.semantics import ArchetypeRole, FieldSemantic
 from world_studio.simulation.plugin import (
     DerivedChunkResult,
     DerivedLayerSpec,
@@ -25,7 +31,10 @@ from world_studio.simulation.plugin import (
     RuleReadContext,
     UpdateMode,
 )
-from world_studio.simulation.rules._shared import is_water_feature_instance
+from world_studio.simulation.rules._shared import (
+    list_archetypes_with_role,
+    match_surface_water_instance,
+)
 from world_studio.spatial.coords import chunk_bounds, chunk_cell_center, world_to_chunk_cell
 from world_studio.spatial.geometry import distance_grid_to_geometry, distance_point_to_geometry
 from world_studio.spatial.raster import RasterTile
@@ -41,12 +50,7 @@ def _compute_masked_slope_grid(
     interior_n: int,
     cell_size_m: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Compute (dz_dx, dz_dy, slope_m_per_m) across (interior_n, interior_n) using neighbor halo.
-
-    Respects unknown masks strictly: uses central difference when both opposite neighbors are valid,
-    one-sided difference when only one neighbor is valid, and 0.0 when isolated (never treating
-    uncharted neighbors as 0.0m elevation!).
-    """
+    """Compute (dz_dx, dz_dy, slope_m_per_m) across (interior_n, interior_n) using neighbor halo."""
     h = halo_cells
     n = interior_n
     z_c = elev_vals[h : h + n, h : h + n].astype(np.float64)
@@ -117,17 +121,17 @@ class SoilMoistureRule(RulePlugin):
         version="1.0.0",
         display_name="Soil Moisture (Slope & Water Seepage)",
         description=(
-            "Derives chunked soil moisture fraction (0..1) from baseline annual rainfall, "
-            "cross-chunk finite-difference terrain slope, and Euclidean proximity seepage "
-            "from surface water features within seepage_halo_m."
+            "Derives chunked soil moisture fraction (0..1) from baseline annual rainfall "
+            "(singleton semantic mean_annual_rainfall), cross-chunk terrain slope, and Euclidean "
+            "proximity seepage from instances declaring role surface_water."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=500.0,
         halo_param_name="seepage_halo_m",
         inputs=[
             InputRef(
-                kind="singleton_field",
-                key="mean_annual_rainfall_m",
+                kind="singleton_semantic",
+                key="mean_annual_rainfall",
                 description="Regional baseline annual rainfall (m)",
             ),
             InputRef(
@@ -136,9 +140,9 @@ class SoilMoistureRule(RulePlugin):
                 description="Planar terrain elevation raster (m)",
             ),
             InputRef(
-                kind="instance_archetype",
-                key="water:*",
-                description="Planar surface water features (LineString/Polygon/Point)",
+                kind="instance_role",
+                key="surface_water",
+                description="Planar surface water features declaring roles: [surface_water]",
             ),
         ],
         outputs=[
@@ -240,11 +244,8 @@ class SoilMoistureRule(RulePlugin):
             return RuleEvaluationResult(derived_layers=layer_specs)
 
         n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
-        _, rain_pv = ctx.get_singleton_field("mean_annual_rainfall_m")
-        rain_known = (
-            rain_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(rain_pv.value, (int, float))
-        )
+        rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
+        rain_known = rain_bind.is_known and isinstance(rain_bind.provenance.value, (int, float))
 
         halo_m = ctx.effective_halo_meters
         ref_rain = float(ctx.parameters["reference_rainfall_m"])
@@ -269,11 +270,10 @@ class SoilMoistureRule(RulePlugin):
                 )
                 continue
 
-            assert isinstance(rain_pv.value, (int, float))
-            rain_m = float(rain_pv.value)
+            assert isinstance(rain_bind.provenance.value, (int, float))
+            rain_m = float(rain_bind.provenance.value)
             rain_term = rain_w * min(1.5, rain_m / max(ref_rain, 1e-6))
 
-            # Need at least 1 neighbor cell halo for cross-chunk central-difference slope
             slope_halo_m = max(CELL_SIZE_M, halo_m)
             elev_pad, h = ctx.get_halo_padded_raster(
                 "elevation",
@@ -306,12 +306,11 @@ class SoilMoistureRule(RulePlugin):
             )
             drainage_penalty = drain_k * (slope / (1.0 + slope))
 
-            # Query water features inside chunk bbox expanded by halo_m
             search_bbox = chunk_bounds(cx, cy, ctx.chunk_size_m).expanded(halo_m)
             water_instances = [
                 inst
                 for inst in ctx.query_spatial_instances(search_bbox)
-                if is_water_feature_instance(ctx, inst)
+                if match_surface_water_instance(ctx, inst)[0]
             ]
 
             if water_instances and halo_m > 0.0:
@@ -352,41 +351,57 @@ class SoilMoistureRule(RulePlugin):
         cell_x, cell_y = chunk_cell_center(cx, cy, col, row, ctx.chunk_size_m, CELL_SIZE_M)
         n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
 
-        arch_id, rain_pv = ctx.get_singleton_field("mean_annual_rainfall_m")
-        rain_source = (
-            f"singleton:{arch_id}.mean_annual_rainfall_m"
-            if arch_id
-            else "singleton:mean_annual_rainfall_m"
-        )
+        rain_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_RAINFALL)
         elev_state, elev_val, _ = ctx.sample_effective_raster_point("elevation", cell_x, cell_y)
 
         halo_m = ctx.effective_halo_meters
+        water_archetypes = list_archetypes_with_role(ctx, ArchetypeRole.SURFACE_WATER)
         search_bbox = chunk_bounds(cx, cy, ctx.chunk_size_m).expanded(halo_m)
-        water_instances = (
-            [
-                inst
-                for inst in ctx.query_spatial_instances(search_bbox)
-                if is_water_feature_instance(ctx, inst)
-            ]
-            if ctx.is_chunk_active(cx, cy)
-            else []
-        )
+        matched_waters: list[tuple[InstanceRecord, RegisteredArchetype]] = []
+        if ctx.is_chunk_active(cx, cy) and water_archetypes:
+            for cand in ctx.query_spatial_instances(search_bbox):
+                ok, w_arch = match_surface_water_instance(ctx, cand)
+                if ok and w_arch is not None:
+                    matched_waters.append((cand, w_arch))
+
         nearest_dist = math.inf
-        nearest_name: str | None = None
-        for w_inst in water_instances:
+        nearest_inst: InstanceRecord | None = None
+        nearest_arch: RegisteredArchetype | None = None
+        for w_inst, w_arch in matched_waters:
             assert w_inst.geometry is not None
             d = distance_point_to_geometry(cell_x, cell_y, w_inst.geometry)
             if d < nearest_dist:
                 nearest_dist = d
-                nearest_name = f"{w_inst.name} ({w_inst.instance_id})"
+                nearest_inst = w_inst
+                nearest_arch = w_arch
+
+        if nearest_inst is not None and nearest_arch is not None:
+            water_note = (
+                f"Instance '{nearest_inst.name}' ({nearest_inst.instance_id}) counted as water "
+                f"because archetype '{nearest_arch.archetype_id}@v{nearest_arch.archetype_version}' "
+                f"declares role 'surface_water'"
+            )
+            water_state = EpistemicState.AUTHORED
+        elif not water_archetypes:
+            water_note = "Unbound: 0 registered archetypes declare role 'surface_water'"
+            water_state = EpistemicState.UNKNOWN
+        else:
+            arch_names = ", ".join(
+                f"{a.archetype_id}@v{a.archetype_version}" for a in water_archetypes
+            )
+            water_note = (
+                f"No instances of surface_water archetypes ({arch_names}) within {halo_m:.0f} m halo"
+            )
+            water_state = EpistemicState.AUTHORED
 
         inputs = [
             ExplainInputTerm(
-                name="mean_annual_rainfall_m",
-                source=rain_source,
-                epistemic_state=rain_pv.epistemic_state,
-                value=rain_pv.value,
+                name="mean_annual_rainfall",
+                source=rain_bind.source_label,
+                epistemic_state=rain_bind.provenance.epistemic_state,
+                value=rain_bind.provenance.value,
                 si_unit="m",
+                note=rain_bind.provenance_note,
             ),
             ExplainInputTerm(
                 name="elevation",
@@ -396,16 +411,12 @@ class SoilMoistureRule(RulePlugin):
                 si_unit="m",
             ),
             ExplainInputTerm(
-                name="nearest_water_distance_m",
-                source=f"instances:water_within_{halo_m:.0f}m",
-                epistemic_state=EpistemicState.AUTHORED
-                if nearest_name is not None
-                else EpistemicState.AUTHORED,
+                name="nearest_surface_water_distance_m",
+                source=f"instance_role:surface_water(within_{halo_m:.0f}m)",
+                epistemic_state=water_state,
                 value=round(nearest_dist, 4) if math.isfinite(nearest_dist) else None,
                 si_unit="m" if math.isfinite(nearest_dist) else None,
-                note=f"Nearest: {nearest_name}"
-                if nearest_name is not None
-                else f"No surface water within {halo_m:.0f} m halo",
+                note=water_note,
             ),
         ]
 
@@ -413,16 +424,18 @@ class SoilMoistureRule(RulePlugin):
 
         if (
             not ctx.is_chunk_active(cx, cy)
-            or rain_pv.epistemic_state == EpistemicState.UNKNOWN
-            or not isinstance(rain_pv.value, (int, float))
+            or not rain_bind.is_known
+            or not isinstance(rain_bind.provenance.value, (int, float))
             or elev_state == EpistemicState.UNKNOWN
             or elev_val is None
         ):
             missing = []
             if not ctx.is_chunk_active(cx, cy):
                 missing.append(f"chunk ({cx}, {cy}) is uncharted")
-            if rain_pv.epistemic_state == EpistemicState.UNKNOWN:
-                missing.append("mean_annual_rainfall_m is unknown")
+            if not rain_bind.is_bound:
+                missing.append("singleton semantic 'mean_annual_rainfall' is unbound")
+            elif not rain_bind.is_known:
+                missing.append("mean_annual_rainfall is unknown")
             if elev_state == EpistemicState.UNKNOWN:
                 missing.append("elevation is unknown")
             is_pinned = eff_state == EpistemicState.PINNED
@@ -450,7 +463,6 @@ class SoilMoistureRule(RulePlugin):
                 ),
             )
 
-        # Compute exact point slope across chunk boundary using 1-cell halo
         elev_pad, h = ctx.get_halo_padded_raster(
             "elevation",
             cx=cx,
@@ -475,12 +487,14 @@ class SoilMoistureRule(RulePlugin):
         decay_m = float(ctx.parameters["seepage_decay_m"])
         drain_k = float(ctx.parameters["slope_drainage_factor"])
 
-        rain_term = rain_w * min(1.5, float(rain_pv.value) / max(ref_rain, 1e-6))
+        rain_term = rain_w * min(1.5, float(rain_bind.provenance.value) / max(ref_rain, 1e-6))
         seepage_val = float(
             _compact_seepage_kernel(nearest_dist, halo_m=halo_m, decay_m=decay_m, boost=boost)
         )
         drainage_penalty = drain_k * (slope / (1.0 + slope))
-        sim_moisture = float(np.float32(min(max(rain_term + seepage_val - drainage_penalty, 0.0), 1.0)))
+        sim_moisture = float(
+            np.float32(min(max(rain_term + seepage_val - drainage_penalty, 0.0), 1.0))
+        )
 
         is_pinned = eff_state == EpistemicState.PINNED
         final_state = EpistemicState.PINNED if is_pinned else EpistemicState.DERIVED
@@ -513,7 +527,7 @@ class SoilMoistureRule(RulePlugin):
                 label="Rainfall Baseline Contribution",
                 value=round(rain_term, 5),
                 si_unit="1",
-                formula="rainfall_weight * min(1.5, mean_annual_rainfall_m / reference_rainfall_m)",
+                formula="rainfall_weight * min(1.5, mean_annual_rainfall / reference_rainfall_m)",
             ),
             ExplainIntermediateTerm(
                 name="water_seepage_term",

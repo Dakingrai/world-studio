@@ -50,27 +50,32 @@ instance_fields:
     label: Day Length
     field_type: float
     si_unit: s
+    semantics: day_length
     min_value: 60.0
   - name: days_per_year
     label: Days per Year
     field_type: float
     si_unit: day
+    semantics: days_per_year
     min_value: 1.0
   - name: axial_tilt_deg
     label: Axial Tilt
     field_type: float
     si_unit: deg
+    semantics: axial_tilt
     min_value: -90.0
     max_value: 90.0
   - name: reference_latitude_deg
     label: Reference Latitude
     field_type: float
     si_unit: deg
+    semantics: reference_latitude
     min_value: -90.0
     max_value: 90.0
   - name: seasons
     label: Seasonal Cycle
     field_type: season_list
+    semantics: seasons
     derived_by_rule: astro.seasonal_cycle
 """
 
@@ -84,24 +89,30 @@ instance_fields:
     field_type: float
     si_unit: m
     display_unit: mm
+    semantics: mean_annual_rainfall
     min_value: 0.0
   - name: mean_annual_temp_k
     label: Mean Annual Temperature
     field_type: float
     si_unit: K
     display_unit: C
+    semantics: mean_annual_temp
     min_value: 150.0
     max_value: 350.0
   - name: seasonal_temp_amplitude_k
     label: Seasonal Temperature Amplitude
     field_type: float
-    si_unit: K
+    si_unit: dK
+    display_unit: dC
+    semantics: seasonal_temp_amplitude
     min_value: 0.0
     max_value: 80.0
   - name: lapse_rate_k_per_m
     label: Elevation Lapse Rate
     field_type: float
-    si_unit: K
+    si_unit: K/m
+    display_unit: K/km
+    semantics: lapse_rate
     min_value: 0.0
     max_value: 0.05
 """
@@ -110,6 +121,7 @@ SYNTHETIC_STREAM_YAML = """
 archetype_id: synthetic_watercourse
 kind: instance_only
 display_name: Synthetic Watercourse
+roles: [surface_water]
 geometry:
   allowed_geometry_types: [LineString, Polygon, Point]
   geometry_required: true
@@ -118,6 +130,7 @@ instance_fields:
     label: Channel Width
     field_type: float
     si_unit: m
+    semantics: water_channel_width
     min_value: 0.1
 """
 
@@ -125,6 +138,7 @@ SYNTHETIC_PLANT_YAML = """
 archetype_id: synthetic_plant_species
 kind: entity_pair
 display_name: Synthetic Plant Species
+roles: [habitat_species]
 geometry:
   allowed_geometry_types: [Point]
   geometry_required: false
@@ -133,6 +147,7 @@ definition_fields:
     label: Soil Moisture Range
     field_type: range_float
     si_unit: "1"
+    semantics: habitat_moisture_range
     min_value: 0.0
     max_value: 1.0
     required: true
@@ -140,18 +155,21 @@ definition_fields:
     label: Minimum Growing Season
     field_type: float
     si_unit: day
+    semantics: habitat_growing_days_min
     min_value: 0.0
     required: true
   - name: elevation_range_m
     label: Elevation Range
     field_type: range_float
     si_unit: m
+    semantics: habitat_elevation_range
     min_value: -500.0
     max_value: 5000.0
   - name: temperature_range_k
     label: Mean Temperature Range
     field_type: range_float
     si_unit: K
+    semantics: habitat_temperature_range
     min_value: 200.0
     max_value: 330.0
 instance_fields:
@@ -164,6 +182,7 @@ instance_fields:
     label: Local Habitat Suitability
     field_type: float
     si_unit: "1"
+    semantics: habitat_suitability
     min_value: 0.0
     max_value: 1.0
     derived_by_rule: eco.plant_instance_check

@@ -10,6 +10,7 @@ import numpy as np
 from world_studio.core.errors import NotFoundError
 from world_studio.core.types import EpistemicState
 from world_studio.schemas_entities.models import RuleParameterSpec, RuleParameterType
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.simulation.plugin import (
     DerivedChunkResult,
     DerivedLayerSpec,
@@ -66,15 +67,16 @@ def _trapezoid_response(
 
 
 class SpeciesSuitabilityRule(RulePlugin):
-    """Derives chunked suitability__<definition_id>__v<ver> rasters (0..1) for plant species."""
+    """Derives chunked suitability__<definition_id>__v<ver> rasters (0..1) for habitat_species."""
 
     _META = RuleMetadata(
         rule_id="eco.species_suitability",
         version="1.0.0",
         display_name="Plant Species Habitat Suitability",
         description=(
-            "Evaluates species moisture, growing-season, elevation, and temperature requirements "
-            "against effective upstream rasters (respecting pin overrides and unknown masks)."
+            "Evaluates habitat_species definitions via explicit field semantics "
+            "(habitat_moisture_range, habitat_growing_days_range/min, habitat_elevation_range, "
+            "habitat_temperature_range) against effective upstream rasters."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=0.0,
@@ -82,9 +84,9 @@ class SpeciesSuitabilityRule(RulePlugin):
             InputRef(kind="raster_layer", key="soil_moisture"),
             InputRef(kind="raster_layer", key="growing_season_days"),
             InputRef(kind="raster_layer", key="elevation"),
-            InputRef(kind="singleton_field", key="mean_annual_temp_k"),
-            InputRef(kind="singleton_field", key="lapse_rate_k_per_m"),
-            InputRef(kind="definition_archetype", key="*"),
+            InputRef(kind="singleton_semantic", key="mean_annual_temp"),
+            InputRef(kind="singleton_semantic", key="lapse_rate"),
+            InputRef(kind="definition_role", key="habitat_species"),
         ],
         outputs=[
             OutputRef(
@@ -107,16 +109,6 @@ class SpeciesSuitabilityRule(RulePlugin):
                 min_value=0.01,
                 max_value=1.0,
                 description="Fractional shoulder outside [min, max] where suitability tapers smoothly from 1 to 0.",
-            ),
-            RuleParameterSpec(
-                name="default_lapse_rate_k_per_m",
-                label="Fallback Elevation Lapse Rate",
-                param_type=RuleParameterType.FLOAT,
-                default=0.0065,
-                si_unit="K/m",
-                display_unit="K/km",
-                min_value=0.0,
-                max_value=0.05,
             ),
         ],
     )
@@ -153,7 +145,6 @@ class SpeciesSuitabilityRule(RulePlugin):
         layer_specs = self.target_layer_specs(ctx)
         active_layer_ids = {s.layer_id for s in layer_specs}
 
-        # Prune stale suitability layers for retracted/archived definitions no longer active
         prune_ids = [
             ly.layer_id
             for ly in ctx.repo.list_raster_layers(ctx.world_id)
@@ -170,18 +161,16 @@ class SpeciesSuitabilityRule(RulePlugin):
 
         n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
         margin = float(ctx.parameters["tolerance_margin_fraction"])
-        _, temp_pv = ctx.get_singleton_field("mean_annual_temp_k")
-        _, lapse_pv = ctx.get_singleton_field("lapse_rate_k_per_m")
-        temp_known = temp_pv.epistemic_state != EpistemicState.UNKNOWN and isinstance(
-            temp_pv.value, (int, float)
+        temp_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
+        lapse_bind = ctx.get_singleton_semantic(FieldSemantic.LAPSE_RATE)
+        temp_and_lapse_known = (
+            temp_bind.is_known
+            and isinstance(temp_bind.provenance.value, (int, float))
+            and lapse_bind.is_known
+            and isinstance(lapse_bind.provenance.value, (int, float))
         )
-        base_temp_k = float(temp_pv.value) if temp_known else 0.0  # type: ignore[arg-type]
-        lapse_k_per_m = (
-            float(lapse_pv.value)
-            if lapse_pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(lapse_pv.value, (int, float))
-            else float(ctx.parameters["default_lapse_rate_k_per_m"])
-        )
+        base_temp_k = float(temp_bind.provenance.value) if temp_and_lapse_known else 0.0  # type: ignore[arg-type]
+        lapse_k_per_m = float(lapse_bind.provenance.value) if temp_and_lapse_known else 0.0  # type: ignore[arg-type]
 
         chunk_results: list[DerivedChunkResult] = []
         for cx, cy in chunks:
@@ -236,7 +225,7 @@ class SpeciesSuitabilityRule(RulePlugin):
                     score *= s
 
                 if sp.temp_bounds is not None:
-                    if not temp_known:
+                    if not temp_and_lapse_known:
                         valid[:] = False
                     else:
                         valid &= el_tile.valid
@@ -286,7 +275,6 @@ class SpeciesSuitabilityRule(RulePlugin):
             if sp is not None:
                 return sp
 
-        # Parse suitability__<def_id>__v<ver> directly
         if layer_id.startswith("suitability__") and "__v" in layer_id:
             rest = layer_id[len("suitability__") :]
             def_id, ver_str = rest.rsplit("__v", 1)
@@ -303,6 +291,7 @@ class SpeciesSuitabilityRule(RulePlugin):
         layer_id = str(target.layer_id or "")
         sp = self._resolve_species_for_layer(ctx, layer_id)
         d = sp.definition
+        arch = sp.archetype
 
         x_m = float(target.x_m or 0.0)
         y_m = float(target.y_m or 0.0)
@@ -320,6 +309,10 @@ class SpeciesSuitabilityRule(RulePlugin):
                 source=f"definition:{d.definition_id}@v{d.definition_version}",
                 epistemic_state=EpistemicState.AUTHORED,
                 value=f"{d.name} (v{d.definition_version})",
+                note=(
+                    f"Definition '{d.name}' evaluated because archetype "
+                    f"'{arch.archetype_id}@v{arch.archetype_version}' declares role 'habitat_species'"
+                ),
             ),
             ExplainInputTerm(
                 name="soil_moisture",
@@ -327,6 +320,11 @@ class SpeciesSuitabilityRule(RulePlugin):
                 epistemic_state=sm_st,
                 value=sm_val,
                 si_unit="1",
+                note=(
+                    f"Matched definition field '{sp.moisture_field}' via semantic 'habitat_moisture_range'"
+                    if sp.moisture_field
+                    else "Not declared on archetype"
+                ),
             ),
             ExplainInputTerm(
                 name="growing_season_days",
@@ -334,6 +332,11 @@ class SpeciesSuitabilityRule(RulePlugin):
                 epistemic_state=gs_st,
                 value=gs_val,
                 si_unit="day",
+                note=(
+                    f"Matched definition field '{sp.growing_field}' via semantic '{sp.growing_semantic.value}'"
+                    if sp.growing_field and sp.growing_semantic
+                    else "Not declared on archetype"
+                ),
             ),
             ExplainInputTerm(
                 name="elevation",
@@ -341,6 +344,11 @@ class SpeciesSuitabilityRule(RulePlugin):
                 epistemic_state=el_st,
                 value=el_val,
                 si_unit="m",
+                note=(
+                    f"Matched definition field '{sp.elevation_field}' via semantic 'habitat_elevation_range'"
+                    if sp.elevation_field
+                    else "Not constrained by definition"
+                ),
             ),
         ]
 
@@ -418,23 +426,39 @@ class SpeciesSuitabilityRule(RulePlugin):
                 )
 
         if sp.temp_bounds is not None:
-            _, temp_pv = ctx.get_singleton_field("mean_annual_temp_k")
-            _, lapse_pv = ctx.get_singleton_field("lapse_rate_k_per_m")
+            temp_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
+            lapse_bind = ctx.get_singleton_semantic(FieldSemantic.LAPSE_RATE)
+            inputs.append(
+                ExplainInputTerm(
+                    name="mean_annual_temp",
+                    source=temp_bind.source_label,
+                    epistemic_state=temp_bind.provenance.epistemic_state,
+                    value=temp_bind.provenance.value,
+                    si_unit="K",
+                    note=temp_bind.provenance_note,
+                )
+            )
+            inputs.append(
+                ExplainInputTerm(
+                    name="lapse_rate",
+                    source=lapse_bind.source_label,
+                    epistemic_state=lapse_bind.provenance.epistemic_state,
+                    value=lapse_bind.provenance.value,
+                    si_unit="K/m",
+                    note=lapse_bind.provenance_note,
+                )
+            )
             if (
-                temp_pv.epistemic_state == EpistemicState.UNKNOWN
-                or not isinstance(temp_pv.value, (int, float))
+                not temp_bind.is_known
+                or not isinstance(temp_bind.provenance.value, (int, float))
+                or not lapse_bind.is_known
+                or not isinstance(lapse_bind.provenance.value, (int, float))
                 or el_st == EpistemicState.UNKNOWN
                 or el_val is None
             ):
-                unknown_reasons.append("local temperature is unknown")
+                unknown_reasons.append("local temperature or lapse_rate is unknown")
             else:
-                lapse = (
-                    float(lapse_pv.value)
-                    if lapse_pv.epistemic_state != EpistemicState.UNKNOWN
-                    and isinstance(lapse_pv.value, (int, float))
-                    else float(ctx.parameters["default_lapse_rate_k_per_m"])
-                )
-                local_t = float(temp_pv.value) - lapse * el_val
+                local_t = float(temp_bind.provenance.value) - float(lapse_bind.provenance.value) * el_val
                 ts = float(
                     _trapezoid_response(local_t, sp.temp_bounds[0], sp.temp_bounds[1], margin)
                 )
