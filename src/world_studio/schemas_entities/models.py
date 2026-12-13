@@ -1,0 +1,318 @@
+"""Pydantic v2 domain models for Worlds, Registered Archetypes, Definitions, Instances, Notes, and Snapshots."""
+
+from __future__ import annotations
+
+from enum import StrEnum
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from world_studio.core.types import GeometryType, PlanarGeometry, ProvenanceValue
+from world_studio.schemas_entities.units import is_canonical_si_unit, is_compatible_unit
+
+
+class ArchetypeKind(StrEnum):
+    ENTITY_PAIR = "entity_pair"
+    STANDALONE_DEFINITION = "standalone_definition"
+    INSTANCE_ONLY = "instance_only"
+    SINGLETON = "singleton"
+
+
+class FieldType(StrEnum):
+    FLOAT = "float"
+    INT = "int"
+    STRING = "string"
+    BOOL = "bool"
+    ENUM = "enum"
+    RANGE_FLOAT = "range_float"
+    SEASON_LIST = "season_list"
+    JSON = "json"
+
+
+class FieldSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
+    label: str
+    field_type: FieldType
+    si_unit: str | None = None
+    display_unit: str | None = None
+    min_value: float | None = None
+    max_value: float | None = None
+    enum_values: list[str] | None = None
+    derived_by_rule: str | None = None
+    required: bool = False
+    description: str = ""
+
+    @model_validator(mode="after")
+    def _validate_field_spec(self) -> FieldSpec:
+        if self.si_unit is not None and not is_canonical_si_unit(self.si_unit):
+            raise ValueError(
+                f"Field '{self.name}' si_unit '{self.si_unit}' is not a canonical SI unit"
+            )
+        if self.display_unit is not None:
+            if self.si_unit is None:
+                raise ValueError(f"Field '{self.name}' specifies display_unit without si_unit")
+            if not is_compatible_unit(self.display_unit, self.si_unit):
+                raise ValueError(
+                    f"Field '{self.name}' display_unit '{self.display_unit}' is incompatible with '{self.si_unit}'"
+                )
+        if (
+            self.min_value is not None
+            and self.max_value is not None
+            and self.min_value > self.max_value
+        ):
+            raise ValueError(
+                f"Field '{self.name}' min_value ({self.min_value}) > max_value ({self.max_value})"
+            )
+        if self.field_type == FieldType.ENUM and not self.enum_values:
+            raise ValueError(f"Enum field '{self.name}' must provide non-empty enum_values")
+        return self
+
+
+class SpatialGeometrySpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    allowed_geometry_types: list[GeometryType] = Field(default_factory=list)
+    geometry_required: bool = False
+
+    @model_validator(mode="after")
+    def _validate_geom_spec(self) -> SpatialGeometrySpec:
+        if self.geometry_required and not self.allowed_geometry_types:
+            raise ValueError("geometry_required=True requires at least one allowed_geometry_type")
+        return self
+
+
+class ArchetypeSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    archetype_id: str = Field(pattern=r"^[a-z][a-z0-9_-]*$")
+    kind: ArchetypeKind
+    display_name: str
+    description: str = ""
+    definition_fields: list[FieldSpec] = Field(default_factory=list)
+    instance_fields: list[FieldSpec] = Field(default_factory=list)
+    allowed_relationships: list[str] = Field(default_factory=list)
+    geometry: SpatialGeometrySpec = Field(default_factory=SpatialGeometrySpec)
+
+    @model_validator(mode="after")
+    def _validate_kind_constraints(self) -> ArchetypeSpec:
+        def_names = [f.name for f in self.definition_fields]
+        inst_names = [f.name for f in self.instance_fields]
+        if len(def_names) != len(set(def_names)):
+            raise ValueError(f"Duplicate definition_fields in archetype '{self.archetype_id}'")
+        if len(inst_names) != len(set(inst_names)):
+            raise ValueError(f"Duplicate instance_fields in archetype '{self.archetype_id}'")
+
+        if (
+            self.kind in (ArchetypeKind.INSTANCE_ONLY, ArchetypeKind.SINGLETON)
+            and self.definition_fields
+        ):
+            raise ValueError(
+                f"Archetype '{self.archetype_id}' of kind '{self.kind}' cannot have definition_fields"
+            )
+        if self.kind == ArchetypeKind.STANDALONE_DEFINITION and (
+            self.instance_fields or self.geometry.allowed_geometry_types
+        ):
+            raise ValueError(
+                f"Archetype '{self.archetype_id}' of kind 'standalone_definition' cannot have instance_fields or geometry"
+            )
+        if self.kind == ArchetypeKind.SINGLETON and self.geometry.allowed_geometry_types:
+            raise ValueError(
+                f"Singleton archetype '{self.archetype_id}' cannot declare spatial geometry"
+            )
+        return self
+
+
+class RegisteredArchetype(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    archetype_id: str
+    archetype_version: int = Field(ge=1)
+    spec: ArchetypeSpec
+    spec_sha256: str
+    source_filename: str | None = None
+    registered_event_seq: int
+    registered_at: str
+
+
+class WorldRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    name: str
+    description: str = ""
+    schema_format_version: int = 1
+    chunk_size_m: float = 256.0
+    prng_seed: int
+    parent_world_id: str | None = None
+    branched_from_event_seq: int | None = None
+    branched_from_snapshot_id: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class DefinitionRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    definition_id: str
+    definition_version: int = Field(ge=1)
+    archetype_id: str
+    archetype_version: int = Field(ge=1)
+    name: str
+    slug: str
+    properties: dict[str, ProvenanceValue]
+    created_event_seq: int
+    created_at: str
+
+
+class DefinitionStatusRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    definition_id: str
+    definition_version: int = Field(ge=1)
+    is_archived: bool = False
+    is_retracted: bool = False
+    updated_event_seq: int
+    updated_at: str
+
+
+class InstanceRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    instance_id: str
+    archetype_id: str
+    archetype_version: int = Field(ge=1)
+    definition_id: str | None = None
+    definition_version: int | None = None
+    is_singleton: bool = False
+    name: str
+    properties: dict[str, ProvenanceValue]
+    geometry: PlanarGeometry | None = None
+    is_deleted: bool = False
+    created_event_seq: int
+    updated_event_seq: int
+
+
+class RelationshipRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    relationship_id: str
+    rel_type: str
+    source_kind: Literal["world", "definition", "instance", "rule"]
+    source_id: str
+    target_kind: Literal["world", "definition", "instance", "rule"]
+    target_id: str
+    properties: dict[str, Any] = Field(default_factory=dict)
+    is_deleted: bool = False
+    created_event_seq: int
+    updated_event_seq: int
+
+
+class NoteAttachment(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    target_kind: Literal["world", "definition", "instance", "rule", "archetype"]
+    target_id: str
+
+
+class NoteRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    note_id: str
+    title: str
+    body_md: str = ""
+    tags: list[str] = Field(default_factory=list)
+    attachments: list[NoteAttachment] = Field(default_factory=list)
+    is_deleted: bool = False
+    created_event_seq: int
+    updated_event_seq: int
+
+
+class RasterLayerRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    layer_id: str
+    name: str
+    kind: Literal["authored", "derived"]
+    cell_size_m: float
+    si_unit: str
+    value_min: float | None = None
+    value_max: float | None = None
+    producing_rule_id: str | None = None
+    producing_rule_version: str | None = None
+    target_definition_id: str | None = None
+    target_definition_version: int | None = None
+    created_event_seq: int
+
+
+class RuleConfigRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    rule_id: str
+    rule_version: str
+    enabled: bool = True
+    parameters: dict[str, float] = Field(default_factory=dict)
+    updated_event_seq: int
+
+
+class UndoStateRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    undo_stack: list[int] = Field(default_factory=list)
+    redo_stack: list[int] = Field(default_factory=list)
+    last_event_seq: int = 0
+
+
+class SnapshotRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    snapshot_id: str
+    label: str
+    description: str = ""
+    event_seq: int
+    world_tick: int
+    canonical_root_sha256: str
+    state_bundle: dict[str, Any]
+    created_at: str
+
+
+class RuleExecutionSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_id: str
+    rule_version: str
+    params_sha256: str
+    prng_seed: int
+    external_inputs: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class EventRecord(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    seq: int = Field(ge=1)
+    event_id: str
+    command_type: str
+    actor_kind: Literal["author", "simulation", "system"]
+    simulation_mode: Literal["stateless_derived", "stateful_tick"] | None = None
+    world_tick: int = Field(ge=0)
+    created_at: str
+    undoable: bool
+    reverts_seq: int | None = None
+    reapplies_seq: int | None = None
+    affected_targets: list[str] = Field(default_factory=list)
+    forward_payload: dict[str, Any]
+    inverse_payload: dict[str, Any] | None = None
+    rule_snapshot: RuleExecutionSnapshot | None = None
+    event_sha256: str
