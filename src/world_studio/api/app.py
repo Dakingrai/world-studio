@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from typing import Any, Literal
 
+import numpy as np
 from fastapi import FastAPI, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
@@ -59,8 +60,12 @@ from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.persistence.schema import initialize_database
 from world_studio.schemas_entities.models import NoteAttachment
+from world_studio.simulation.plugin import ExplainTarget
+from world_studio.simulation.rules import build_default_rule_registry
+from world_studio.simulation.runner import SimulationRunner
 from world_studio.spatial.brush import compute_brush_stroke_patch
-from world_studio.spatial.coords import BBox
+from world_studio.spatial.coords import BBox, world_to_chunk_cell
+from world_studio.spatial.raster import RasterTile, encode_wsr1
 
 
 # --- HTTP Request Bodies ---
@@ -185,6 +190,19 @@ class UpdateRuleConfigRequest(BaseModel):
     parameters: dict[str, Any] = Field(default_factory=dict)
 
 
+class RecalculateRulesRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    only_dirty: bool = True
+    rule_ids: list[str] | None = None
+
+
+class PinRasterCellRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    x_m: float
+    y_m: float
+    pinned_value: float | None = None
+
+
 class CreateSnapshotRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     snapshot_id: str | None = None
@@ -278,6 +296,8 @@ def create_app(
     initialize_database(db)
     bus = CommandBus(db)
     repo = ReadRepository(db)
+    registry = build_default_rule_registry()
+    runner = SimulationRunner(bus=bus, repo=repo, registry=registry)
 
     app = FastAPI(title="World Studio API", version="0.1.0")
     app.add_middleware(
@@ -662,12 +682,40 @@ def create_app(
         res = bus.execute(DeleteNoteCommand(world_id=world_id, note_id=note_id))
         return res.model_dump(mode="json")
 
-    # --- Rules & Consistency Warnings ---
+    # --- Rules, Halo DAG, Recalculation & Explainability ---
     @app.get("/api/worlds/{world_id}/rules")
     def list_rules_and_configs(world_id: str) -> dict[str, Any]:
-        repo.get_world(world_id)
+        statuses = runner.inspect_rule_states(world_id)
+        registered_plugins: list[dict[str, Any]] = []
+        dirty_rule_count = 0
+        for st in statuses:
+            plugin = registry.get(st.rule_id)
+            meta = plugin.metadata.model_dump(mode="json")
+            is_dirty = bool(st.dirty_chunks) or st.needs_entity_evaluation
+            if is_dirty and st.enabled:
+                dirty_rule_count += 1
+            registered_plugins.append(
+                {
+                    **meta,
+                    "enabled": st.enabled,
+                    "effective_halo_meters": st.halo_meters,
+                    "resolved_parameters": st.parameters,
+                    "dirty_chunks": [[cx, cy] for cx, cy in st.dirty_chunks],
+                    "dirty_chunk_count": len(st.dirty_chunks),
+                    "needs_entity_evaluation": st.needs_entity_evaluation,
+                    "is_dirty": is_dirty,
+                    "direct_upstream": st.direct_upstream,
+                    "direct_downstream": st.direct_downstream,
+                    "last_computed_event_seq": st.last_computed_event_seq,
+                }
+            )
         return {
-            "registered_plugins": [],  # Populated by RuleRegistry in Milestone 2
+            "registered_plugins": registered_plugins,
+            "dag": {
+                "topological_order": runner.dag.topological_order(),
+                "edges": [[u, v] for u, v in runner.dag.edges()],
+                "total_dirty_rules": dirty_rule_count,
+            },
             "rule_configs": [rc.model_dump(mode="json") for rc in repo.list_rule_configs(world_id)],
             "warnings": repo.list_consistency_warnings(world_id),
         }
@@ -676,17 +724,58 @@ def create_app(
     def update_rule_config(
         world_id: str, rule_id: str, body: UpdateRuleConfigRequest
     ) -> dict[str, Any]:
+        plugin = registry.find(rule_id)
         bus.execute(
             UpdateRuleConfigCommand(
                 world_id=world_id,
                 rule_id=rule_id,
-                rule_version=body.rule_version,
+                rule_version=plugin.metadata.version if plugin is not None else body.rule_version,
                 enabled=body.enabled,
                 parameters=body.parameters,
+                parameter_specs=plugin.metadata.parameters if plugin is not None else None,
             )
         )
         configs = {rc.rule_id: rc for rc in repo.list_rule_configs(world_id)}
         return configs[rule_id].model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/rules/recalculate")
+    def recalculate_rules(world_id: str, body: RecalculateRulesRequest) -> dict[str, Any]:
+        executed = runner.recalculate(
+            world_id, only_dirty=body.only_dirty, rule_ids=body.rule_ids
+        )
+        return {
+            "executed": executed,
+            "warnings": repo.list_consistency_warnings(world_id),
+        }
+
+    @app.post("/api/worlds/{world_id}/rules/gc-cache")
+    def gc_derived_cache(world_id: str) -> dict[str, Any]:
+        repo.get_world(world_id)
+        deleted = bus.garbage_collect_derived_cache(world_id=world_id)
+        return {"deleted_cache_rows": deleted}
+
+    @app.get("/api/worlds/{world_id}/explain")
+    def explain_target(
+        world_id: str,
+        target_kind: Literal["raster_point", "instance_property", "singleton_field"] = Query(...),
+        layer_id: str | None = Query(default=None),
+        x_m: float | None = Query(default=None),
+        y_m: float | None = Query(default=None),
+        instance_id: str | None = Query(default=None),
+        field_name: str | None = Query(default=None),
+    ) -> dict[str, Any]:
+        trace = runner.explain(
+            world_id,
+            ExplainTarget(
+                target_kind=target_kind,
+                layer_id=layer_id,
+                x_m=x_m,
+                y_m=y_m,
+                instance_id=instance_id,
+                field_name=field_name,
+            ),
+        )
+        return trace.model_dump(mode="json")
 
     # --- Spatial: Chunks, Layers, Brush Patches & Point Inspection ---
     @app.get("/api/worlds/{world_id}/spatial/chunks")
@@ -814,6 +903,60 @@ def create_app(
                     RasterChunkInput(cx=cx, cy=cy, wsr1_bytes=wsr_bytes)
                     for cx, cy, wsr_bytes in deltas
                 ],
+            )
+        )
+        return res.model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/spatial/layers/{layer_id}/pin-cell")
+    def pin_or_unpin_derived_raster_cell(
+        world_id: str, layer_id: str, body: PinRasterCellRequest
+    ) -> dict[str, Any]:
+        world = repo.get_world(world_id)
+        layer = repo.get_raster_layer(world_id, layer_id)
+        if layer.kind != "derived":
+            raise ValidationError(
+                f"Layer '{layer_id}' is kind='{layer.kind}'; cell pinning is only valid on derived layers"
+            )
+        cx, cy, col, row = world_to_chunk_cell(
+            body.x_m, body.y_m, world.chunk_size_m, layer.cell_size_m
+        )
+        n = int(round(world.chunk_size_m / layer.cell_size_m))
+        existing_pin = repo.get_raster_chunk_tile(world_id, layer_id, "pin_override", cx, cy)
+        if existing_pin is not None:
+            vals = existing_pin.values.copy()
+            valid = existing_pin.valid.copy()
+        else:
+            vals = np.zeros((n, n), dtype=np.float32)
+            valid = np.zeros((n, n), dtype=np.bool_)
+
+        if body.pinned_value is None:
+            vals[row, col] = np.float32(0.0)
+            valid[row, col] = False
+        else:
+            if layer.value_min is not None and body.pinned_value < layer.value_min:
+                raise ValidationError(
+                    f"Pinned value {body.pinned_value} is below layer min {layer.value_min}"
+                )
+            if layer.value_max is not None and body.pinned_value > layer.value_max:
+                raise ValidationError(
+                    f"Pinned value {body.pinned_value} exceeds layer max {layer.value_max}"
+                )
+            vals[row, col] = np.float32(body.pinned_value)
+            valid[row, col] = True
+
+        wsr_bytes = encode_wsr1(RasterTile(vals, valid)) if bool(np.any(valid)) else None
+        res = bus.execute(
+            RasterPatchCommand(
+                world_id=world_id,
+                layer_id=layer_id,
+                plane="pin_override",
+                brush_meta={
+                    "mode": "pin_cell" if body.pinned_value is not None else "unpin_cell",
+                    "x_m": body.x_m,
+                    "y_m": body.y_m,
+                    "pinned_value": body.pinned_value,
+                },
+                chunks=[RasterChunkInput(cx=cx, cy=cy, wsr1_bytes=wsr_bytes)],
             )
         )
         return res.model_dump(mode="json")
