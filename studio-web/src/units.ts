@@ -72,8 +72,15 @@ regLinear("min", "s", 60);
 regLinear("h", "s", 3600);
 regLinear("hr", "s", 3600);
 
-// World calendar days (canonical: day)
+// World calendar days & orbital years (canonical: day, yr)
 regLinear("day", "day", 1);
+regLinear("yr", "yr", 1);
+
+// Per-day & per-year rates (canonical: 1/day, 1/yr)
+regLinear("1/day", "1/day", 1);
+regLinear("%/day", "1/day", 0.01);
+regLinear("1/yr", "1/yr", 1);
+regLinear("%/yr", "1/yr", 0.01);
 
 // Angle (canonical: deg)
 regLinear("deg", "deg", 1);
@@ -86,6 +93,16 @@ regLinear("pct_slope", "m/m", 0.01);
 // Mass (canonical: kg)
 regLinear("kg", "kg", 1);
 regLinear("g", "kg", 0.001);
+regLinear("t", "kg", 1000);
+
+// Area mass yield (canonical: kg/m^2)
+regLinear("kg/m^2", "kg/m^2", 1);
+regLinear("kg/ha", "kg/m^2", 1e-4);
+regLinear("t/ha", "kg/m^2", 0.1);
+
+// Daily mass rate (canonical: kg/day)
+regLinear("kg/day", "kg/day", 1);
+regLinear("g/day", "kg/day", 0.001);
 
 export function getCompatibleUnits(canonicalSi: string | null): string[] {
   if (!canonicalSi) return [];

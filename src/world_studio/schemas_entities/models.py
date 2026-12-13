@@ -85,10 +85,11 @@ class FieldSpec(BaseModel):
             raise ValueError(f"Enum field '{self.name}' must provide non-empty enum_values")
         if self.semantics is not None:
             contract = FIELD_SEMANTIC_CONTRACTS[self.semantics]
-            if self.field_type.value != contract.expected_field_type:
+            if self.field_type.value not in contract.expected_field_types:
+                allowed_ft = sorted(contract.expected_field_types)
                 raise ValueError(
                     f"Field '{self.name}' with semantics='{self.semantics.value}' must have "
-                    f"field_type='{contract.expected_field_type}', got '{self.field_type.value}'"
+                    f"field_type in {allowed_ft}, got '{self.field_type.value}'"
                 )
             if self.si_unit != contract.expected_si_unit:
                 raise ValueError(
@@ -168,6 +169,12 @@ class ArchetypeSpec(BaseModel):
             raise ValueError(
                 f"Duplicate field semantics in instance_fields of '{self.archetype_id}'"
             )
+        overlap_sems = set(def_sems) & set(inst_sems)
+        if overlap_sems:
+            raise ValueError(
+                f"Archetype '{self.archetype_id}' cannot declare the same semantic in both "
+                f"definition_fields and instance_fields: {sorted(s.value for s in overlap_sems)}"
+            )
         if (
             FieldSemantic.HABITAT_GROWING_DAYS_RANGE in def_sems
             and FieldSemantic.HABITAT_GROWING_DAYS_MIN in def_sems
@@ -203,20 +210,22 @@ class ArchetypeSpec(BaseModel):
             for f in field_list:
                 if f.semantics is not None:
                     sc = FIELD_SEMANTIC_CONTRACTS[f.semantics]
-                    if sc.placement != placement_name:
+                    if placement_name not in sc.allowed_placements:
+                        allowed_pl = sorted(sc.allowed_placements)
                         raise ValueError(
                             f"Field '{f.name}' semantics='{f.semantics.value}' must be placed in "
-                            f"'{sc.placement}', not '{placement_name}'"
+                            f"{allowed_pl}, not '{placement_name}'"
                         )
                     if self.kind.value not in sc.allowed_kinds:
                         raise ValueError(
                             f"Field '{f.name}' semantics='{f.semantics.value}' is not valid on "
                             f"archetype kind '{self.kind.value}'"
                         )
-                    if sc.required_role is not None and sc.required_role not in role_set:
+                    if sc.required_roles and not (role_set & sc.required_roles):
+                        req_r = sorted(r.value for r in sc.required_roles)
                         raise ValueError(
                             f"Field '{f.name}' semantics='{f.semantics.value}' requires archetype "
-                            f"role '{sc.required_role.value}' in roles"
+                            f"role in {req_r}"
                         )
                 if f.derived_by_rule == "astro.seasonal_cycle":
                     if (

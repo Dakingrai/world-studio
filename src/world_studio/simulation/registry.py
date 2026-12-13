@@ -82,7 +82,10 @@ def _validate_plugin_contracts(plugin: RulePlugin) -> None:
                     f"Rule '{rid}' output declares unknown instance_property_semantic '{out_ref.key}'"
                 ) from exc
             sc = FIELD_SEMANTIC_CONTRACTS[sem]
-            if sc.placement != "instance_fields" or out_ref.si_unit != sc.expected_si_unit:
+            if (
+                "instance_fields" not in sc.allowed_placements
+                or out_ref.si_unit != sc.expected_si_unit
+            ):
                 raise ValidationError(
                     f"Rule '{rid}' output instance_property_semantic '{out_ref.key}' expects "
                     f"instance_fields placement and si_unit={sc.expected_si_unit!r}, got {out_ref.si_unit!r}"

@@ -149,9 +149,23 @@ def _validate_typed_value(field: FieldSpec, val: Any) -> None:
         validate_si_range(
             float(val), min_value=field.min_value, max_value=field.max_value, field_name=field.name
         )
+        if field.semantics is not None:
+            sc = FIELD_SEMANTIC_CONTRACTS[field.semantics]
+            if sc.min_si_value is not None and float(val) < sc.min_si_value:
+                raise ValidationError(
+                    f"Field '{field.name}' with semantic '{field.semantics.value}' must be >= {sc.min_si_value}, got {val}"
+                )
+            if sc.max_si_value is not None and float(val) > sc.max_si_value:
+                raise ValidationError(
+                    f"Field '{field.name}' with semantic '{field.semantics.value}' must be <= {sc.max_si_value}, got {val}"
+                )
     elif ft == FieldType.STRING:
         if not isinstance(val, str):
             raise ValidationError(f"Field '{field.name}' expects string")
+        if field.semantics == FieldSemantic.LIFE_STAGE and val not in ("child", "adult"):
+            raise ValidationError(
+                f"Field '{field.name}' with semantic 'life_stage' must be 'child' or 'adult', got {val!r}"
+            )
     elif ft == FieldType.BOOL:
         if not isinstance(val, bool):
             raise ValidationError(f"Field '{field.name}' expects bool")
@@ -159,6 +173,10 @@ def _validate_typed_value(field: FieldSpec, val: Any) -> None:
         if not isinstance(val, str) or (field.enum_values and val not in field.enum_values):
             raise ValidationError(
                 f"Field '{field.name}' value {val!r} not in allowed enum {field.enum_values}"
+            )
+        if field.semantics == FieldSemantic.LIFE_STAGE and val not in ("child", "adult"):
+            raise ValidationError(
+                f"Field '{field.name}' with semantic 'life_stage' must be 'child' or 'adult', got {val!r}"
             )
     elif ft == FieldType.RANGE_FLOAT:
         if not isinstance(val, dict) or set(val.keys()) != {"min", "max"}:
@@ -185,8 +203,29 @@ def _validate_typed_value(field: FieldSpec, val: Any) -> None:
     elif ft == FieldType.SEASON_LIST:
         if not isinstance(val, list) or not val:
             raise ValidationError(f"Field '{field.name}' expects a non-empty list of season dicts")
-    elif ft == FieldType.JSON and not isinstance(val, (list, dict)):
-        raise ValidationError(f"Field '{field.name}' expects a JSON list or object")
+    elif ft == FieldType.JSON:
+        if not isinstance(val, (list, dict)):
+            raise ValidationError(f"Field '{field.name}' expects a JSON list or object")
+        if field.semantics == FieldSemantic.PERMITTED_POWER_SOURCES:
+            if not isinstance(val, list) or any(
+                not isinstance(item, str) or not item.strip() for item in val
+            ):
+                raise ValidationError(
+                    f"Field '{field.name}' with semantic 'permitted_power_sources' expects a JSON list of non-empty strings"
+                )
+        elif field.semantics == FieldSemantic.EQUIPMENT_INVENTORY and (
+            not isinstance(val, dict)
+            or any(
+                not isinstance(k, str)
+                or isinstance(v, bool)
+                or not isinstance(v, (int, float))
+                or float(v) < 0.0
+                for k, v in val.items()
+            )
+        ):
+            raise ValidationError(
+                f"Field '{field.name}' with semantic 'equipment_inventory' expects a JSON object mapping item keys to non-negative counts"
+            )
 
 
 def validate_property_map(

@@ -14,6 +14,33 @@ def geometry_bbox(geom: PlanarGeometry) -> BBox:
     return BBox(min_x=geom.min_x, min_y=geom.min_y, max_x=geom.max_x, max_y=geom.max_y)
 
 
+def _ring_area_m2(ring: list[list[float]]) -> float:
+    n = len(ring)
+    if n < 3:
+        return 0.0
+    acc = 0.0
+    for i in range(n - 1):
+        x1, y1 = float(ring[i][0]), float(ring[i][1])
+        x2, y2 = float(ring[i + 1][0]), float(ring[i + 1][1])
+        acc += x1 * y2 - x2 * y1
+    # Close unclosed rings defensively
+    if float(ring[0][0]) != float(ring[-1][0]) or float(ring[0][1]) != float(ring[-1][1]):
+        acc += float(ring[-1][0]) * float(ring[0][1]) - float(ring[0][0]) * float(ring[-1][1])
+    return 0.5 * abs(acc)
+
+
+def polygon_area_m2(geom: PlanarGeometry) -> float:
+    """Compute exact planar area in m^2 for a Polygon (exterior ring minus interior hole rings)."""
+    if geom.geometry_type != GeometryType.POLYGON:
+        return 0.0
+    rings: list[list[list[float]]] = geom.coordinates
+    if not rings:
+        return 0.0
+    exterior = _ring_area_m2(rings[0])
+    holes = sum(_ring_area_m2(h) for h in rings[1:])
+    return max(0.0, exterior - holes)
+
+
 def distance_point_to_segment(
     px: float,
     py: float,

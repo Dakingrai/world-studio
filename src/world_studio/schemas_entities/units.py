@@ -82,8 +82,15 @@ _reg("min", "s", *_linear(60.0))
 _reg("h", "s", *_linear(3600.0))
 _reg("hr", "s", *_linear(3600.0))
 
-# Calendar day count (world-local day count, canonical: day — not fixed to 86,400s!)
+# Calendar day & orbital year counts (world-local, not fixed to Earth 86,400s / 365.25d!)
 _reg("day", "day", *_linear(1.0))
+_reg("yr", "yr", *_linear(1.0))
+
+# Per-day and per-year fractional rates (spoilage, wear/durability)
+_reg("1/day", "1/day", *_linear(1.0))
+_reg("%/day", "1/day", *_linear(0.01))
+_reg("1/yr", "1/yr", *_linear(1.0))
+_reg("%/yr", "1/yr", *_linear(0.01))
 
 # Angle (canonical: deg)
 _reg("deg", "deg", *_linear(1.0))
@@ -96,6 +103,16 @@ _reg("pct_slope", "m/m", *_linear(0.01))
 # Mass (canonical: kg)
 _reg("kg", "kg", *_linear(1.0))
 _reg("g", "kg", *_linear(0.001))
+_reg("t", "kg", *_linear(1000.0))
+
+# Area mass yield (canonical: kg/m^2)
+_reg("kg/m^2", "kg/m^2", *_linear(1.0))
+_reg("kg/ha", "kg/m^2", *_linear(1e-4))
+_reg("t/ha", "kg/m^2", *_linear(0.1))
+
+# Daily mass consumption / production rate (canonical: kg/day)
+_reg("kg/day", "kg/day", *_linear(1.0))
+_reg("g/day", "kg/day", *_linear(0.001))
 
 
 def is_known_unit(unit: str) -> bool:

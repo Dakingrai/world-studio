@@ -51,8 +51,8 @@ def _output_feeds_input(out_ref: OutputRef, in_ref: InputRef) -> bool:
         return out_ref.key == in_ref.key
     elif out_ref.kind == "instance_property_semantic" and in_ref.kind == "instance_role":
         sem = FieldSemantic(out_ref.key)
-        req_role = FIELD_SEMANTIC_CONTRACTS[sem].required_role
-        return req_role is not None and req_role.value == in_ref.key
+        req_roles = {r.value for r in FIELD_SEMANTIC_CONTRACTS[sem].required_roles}
+        return in_ref.key in req_roles
     return False
 
 
