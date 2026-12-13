@@ -437,3 +437,32 @@ def test_tampered_export_detected_on_import(tmp_path: Path) -> None:
     # Target database must remain completely empty after failed atomic import!
     initialize_database(db_target)
     assert ReadRepository(db_target).list_worlds() == []
+
+
+def test_tampered_event_chain_or_wsr_blob_detected_on_import(tmp_path: Path) -> None:
+    db_a = Database(tmp_path / "db_a.sqlite")
+    initialize_database(db_a)
+    yaml_scratch = tmp_path / "yaml_scratch"
+    yaml_scratch.mkdir()
+    world_id = _build_rich_synthetic_world(db_a, yaml_scratch)
+
+    # 1. Tamper with an event payload line in events/events.jsonl
+    exp_events = tmp_path / "export_bad_events"
+    export_world(db_a, world_id, exp_events)
+    ev_file = exp_events / "events" / "events.jsonl"
+    ev_file.write_text(
+        ev_file.read_text(encoding="utf-8").replace("Synthetic Test World Alpha", "Tampered World"),
+        encoding="utf-8",
+    )
+    with pytest.raises(CanonicalHashMismatchError):
+        import_world(exp_events, Database(tmp_path / "db_t1.sqlite"))
+
+    # 2. Tamper with a single float32 byte inside an exported .wsr binary chunk
+    exp_wsr = tmp_path / "export_bad_wsr"
+    export_world(db_a, world_id, exp_wsr)
+    wsr_file = exp_wsr / "spatial" / "chunks" / "elevation" / "authored" / "c_-1_0.wsr"
+    raw = bytearray(wsr_file.read_bytes())
+    raw[-1] ^= 0x01
+    wsr_file.write_bytes(bytes(raw))
+    with pytest.raises(CanonicalHashMismatchError):
+        import_world(exp_wsr, Database(tmp_path / "db_t2.sqlite"))

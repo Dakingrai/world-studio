@@ -110,9 +110,9 @@ For each collection section containing `(canonical_key, item_bytes)` pairs:
 | `spatial_layers` | Key: `layer_id`, value: canonical JSON of `RasterLayerRecord` |
 | `spatial_authored_rasters` | Key: `f"{layer_id}/{plane}/{cx}/{cy}"` for `plane in ("authored", "pin_override")`, value: `wsr1_bytes` |
 | `historical_raster_blobs` | Key: `blob_sha256` for all blobs in `raster_blobs` referenced by world chunks/events/snapshots, value: `wsr1_bytes` |
-| `snapshots` | Key: `snapshot_id`, value: canonical JSON of `SnapshotRecord` |
-| `undo_state` | Single canonical JSON of `undo_stack`, `redo_stack`, `last_event_seq` |
-| `events` | Key: `f"{seq:012d}"`, value: canonical JSON of `EventRecord` |
+| `snapshots` | Key: `snapshot_id`, value: canonical JSON of `SnapshotRecord` (whose `canonical_root_sha256` is the current-state-only fingerprint `compute_current_state_hash`) |
+| `undo_state` | Single canonical JSON of `undo_stack`, `redo_stack`, `last_event_seq`, `event_chain_sha256` |
+| `events` | Running SHA-256 event-chain commitment (`H_0 = SHA-256(b"")`, `H_i = SHA-256(f"{H_{i-1}}:{seq:012d}:{event_sha256}\n")`), maintained in O(1) on append in `undo_state.event_chain_sha256` and recomputed from every line of `events/events.jsonl` on import |
 
 ### Root Digest
 ```python

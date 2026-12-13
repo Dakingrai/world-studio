@@ -189,6 +189,7 @@ def _handle_raster_patch(ctx: HandlerContext, cmd: RasterPatchCommand) -> Handle
                     cells_per_side=expected_n,
                     raw_byte_len=len(canonical_wsr),
                     compressed_data=compress_wsr1(canonical_wsr),
+                    world_id=cmd.world_id,
                 )
 
         fwd_transitions.append(

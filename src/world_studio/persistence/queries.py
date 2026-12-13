@@ -686,6 +686,14 @@ class ReadRepository:
                 for r in rows
             ]
 
+    def list_world_raster_blob_shas(self, world_id: str) -> list[str]:
+        with self._conn() as conn:
+            rows = conn.execute(
+                "SELECT blob_sha256 FROM world_raster_blobs WHERE world_id = ? ORDER BY blob_sha256",
+                (world_id,),
+            ).fetchall()
+            return [str(r["blob_sha256"]) for r in rows]
+
     def get_raster_blob(self, blob_sha256: str) -> dict[str, Any]:
         with self._conn() as conn:
             r = conn.execute(
@@ -784,7 +792,9 @@ class ReadRepository:
                     )
                     valid = derived_tile.valid | pin_tile.valid
                 if bool(np.any(valid)):
-                    out.append({"cx": cx, "cy": cy, "wsr1_bytes": encode_wsr1(RasterTile(vals, valid))})
+                    out.append(
+                        {"cx": cx, "cy": cy, "wsr1_bytes": encode_wsr1(RasterTile(vals, valid))}
+                    )
         return out
 
     def inspect_point(
@@ -853,7 +863,9 @@ class ReadRepository:
                         "si_unit": ly.si_unit,
                         "epistemic_state": "pinned",
                         "value": 0.0 if pval == 0.0 else pval,
-                        "simulated_value": (0.0 if sim_val == 0.0 else sim_val) if sim_val is not None else None,
+                        "simulated_value": (0.0 if sim_val == 0.0 else sim_val)
+                        if sim_val is not None
+                        else None,
                         "producing_rule_id": ly.producing_rule_id,
                         "cell": [col, row],
                     }
@@ -948,6 +960,7 @@ class ReadRepository:
                 undo_stack=json.loads(r["undo_stack_json"]),
                 redo_stack=json.loads(r["redo_stack_json"]),
                 last_event_seq=int(r["last_event_seq"]),
+                event_chain_sha256=str(r["event_chain_sha256"]),
             )
 
     def list_snapshots(self, world_id: str) -> list[SnapshotRecord]:

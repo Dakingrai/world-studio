@@ -11,12 +11,15 @@ from world_studio.core.commands.bus import CommandBus
 from world_studio.core.errors import CanonicalHashMismatchError, ValidationError
 from world_studio.core.types import canonical_json_bytes, canonical_json_dumps
 from world_studio.persistence.canonical_hash import (
+    advance_event_chain,
     collect_world_referenced_blob_shas,
     compute_canonical_world_hash,
+    compute_event_envelope_sha256,
 )
 from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.persistence.schema import initialize_database
+from world_studio.schemas_entities.models import EMPTY_EVENT_CHAIN_SHA256
 from world_studio.spatial.raster import decode_wsr1, decompress_wsr1, encode_wsr1, wsr1_sha256
 
 EXPORT_FORMAT_VERSION = 1
@@ -235,6 +238,22 @@ def import_world(export_dir: Path | str, target_db: Database) -> str:
             (f"{ref['layer_id']}/{ref['plane']}/{ref['cx']}/{ref['cy']}", chunk_bytes)
         )
 
+    # Recompute running event chain directly from logical fields of every line in events.jsonl!
+    running_event_chain = EMPTY_EVENT_CHAIN_SHA256
+    for idx, ev in enumerate(events, start=1):
+        seq_num = int(ev["seq"])
+        if seq_num != idx:
+            raise CanonicalHashMismatchError(
+                f"Non-contiguous event seq in events.jsonl: expected {idx}, got {seq_num}"
+            )
+        recomputed_ev_sha = compute_event_envelope_sha256(ev)
+        if recomputed_ev_sha != ev.get("event_sha256"):
+            raise CanonicalHashMismatchError(
+                f"Tampered event payload at seq={seq_num}: expected {ev.get('event_sha256')}, "
+                f"computed {recomputed_ev_sha}"
+            )
+        running_event_chain = advance_event_chain(running_event_chain, seq_num, recomputed_ev_sha)
+
     # Recompute all 16 section digests from disk artifacts BEFORE touching target_db!
     disk_sections: dict[str, str] = {
         "world_meta": _hash_bytes(canonical_json_bytes(world_meta)),
@@ -279,9 +298,7 @@ def import_world(export_dir: Path | str, target_db: Database) -> str:
             [(str(s["snapshot_id"]), canonical_json_bytes(s)) for s in snapshots]
         ),
         "undo_state": _hash_bytes(canonical_json_bytes(undo_state)),
-        "events": _hash_collection(
-            [(f"{int(ev['seq']):012d}", canonical_json_bytes(ev)) for ev in events]
-        ),
+        "events": running_event_chain,
     }
     disk_root = _hash_bytes(canonical_json_bytes(disk_sections))
 

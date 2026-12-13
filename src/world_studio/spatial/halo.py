@@ -74,8 +74,12 @@ def assemble_halo_padded_tile(
             dst_r0 = ir0 - g_row_min
             dst_r1 = ir1 - g_row_min
 
-            padded_vals[dst_r0:dst_r1, dst_c0:dst_c1] = neighbor.values[src_r0:src_r1, src_c0:src_c1]
-            padded_valid[dst_r0:dst_r1, dst_c0:dst_c1] = neighbor.valid[src_r0:src_r1, src_c0:src_c1]
+            padded_vals[dst_r0:dst_r1, dst_c0:dst_c1] = neighbor.values[
+                src_r0:src_r1, src_c0:src_c1
+            ]
+            padded_valid[dst_r0:dst_r1, dst_c0:dst_c1] = neighbor.valid[
+                src_r0:src_r1, src_c0:src_c1
+            ]
 
     return RasterTile(values=padded_vals, valid=padded_valid), h
 

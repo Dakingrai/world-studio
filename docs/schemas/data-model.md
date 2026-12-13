@@ -278,6 +278,12 @@ BEGIN
     SELECT RAISE(ABORT, 'raster_blobs rows cannot be deleted');
 END;
 
+CREATE TABLE world_raster_blobs (
+    world_id    TEXT NOT NULL REFERENCES worlds(world_id),
+    blob_sha256 TEXT NOT NULL REFERENCES raster_blobs(blob_sha256),
+    PRIMARY KEY (world_id, blob_sha256)
+) STRICT;
+
 CREATE TABLE raster_chunk_refs (
     world_id          TEXT NOT NULL,
     layer_id          TEXT NOT NULL,
@@ -395,10 +401,11 @@ BEGIN
 END;
 
 CREATE TABLE undo_state (
-    world_id        TEXT PRIMARY KEY REFERENCES worlds(world_id),
-    undo_stack_json TEXT NOT NULL DEFAULT '[]',
-    redo_stack_json TEXT NOT NULL DEFAULT '[]',
-    last_event_seq  INTEGER NOT NULL DEFAULT 0
+    world_id           TEXT PRIMARY KEY REFERENCES worlds(world_id),
+    undo_stack_json    TEXT NOT NULL DEFAULT '[]',
+    redo_stack_json    TEXT NOT NULL DEFAULT '[]',
+    last_event_seq     INTEGER NOT NULL DEFAULT 0,
+    event_chain_sha256 TEXT NOT NULL DEFAULT 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
 ) STRICT;
 
 CREATE TABLE snapshots (

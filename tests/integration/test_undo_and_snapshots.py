@@ -36,6 +36,7 @@ from world_studio.core.errors import (
     UndoNothingToUndoError,
 )
 from world_studio.core.types import EpistemicState, PlanarGeometry
+from world_studio.persistence.canonical_hash import compute_current_state_hash
 from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
 from world_studio.persistence.schema import initialize_database
@@ -315,3 +316,85 @@ def test_snapshots_undoable_restore_and_world_branching(tmp_path: Path) -> None:
         i.instance_id for i in repo.list_instances(branched_id, archetype_id="synthetic_shrub")
     ] == ["shrub_01"]
     assert [d.definition_version for d in repo.list_definitions(branched_id)] == [1]
+
+
+def test_snapshot_fingerprint_is_current_state_only_and_under_100ms_at_5000_events(
+    tmp_path: Path,
+) -> None:
+    import time
+
+    import numpy as np
+
+    from world_studio.core.commands.models import (
+        ActivateChunksCommand,
+        CreateRasterLayerCommand,
+        RasterChunkInput,
+        RasterPatchCommand,
+        StepClockCommand,
+    )
+    from world_studio.spatial.raster import RasterTile, encode_wsr1
+
+    bus, repo, world_id = _setup(tmp_path)
+    bus.execute(ActivateChunksCommand(world_id=world_id, chunks=[(0, 0), (-1, 0)]))
+    bus.execute(
+        CreateRasterLayerCommand(
+            world_id=world_id,
+            layer_id="elevation",
+            name="Elevation",
+            kind="authored",
+            cell_size_m=2.0,  # 128x128 = 16,384 float32 cells (~67 KB per blob)
+            si_unit="m",
+        )
+    )
+
+    # Create 40 distinct historical 128x128 raster blobs so decompressing historical blobs would be expensive
+    valid = np.ones((128, 128), dtype=np.bool_)
+    for i in range(40):
+        vals = np.full((128, 128), np.float32(i * 3.25), dtype=np.float32)
+        vals[0, i % 128] = np.float32(i * 11.5)
+        bus.execute(
+            RasterPatchCommand(
+                world_id=world_id,
+                layer_id="elevation",
+                chunks=[
+                    RasterChunkInput(cx=0, cy=0, wsr1_bytes=encode_wsr1(RasterTile(vals, valid)))
+                ],
+            )
+        )
+
+    # Take baseline snapshot S_base and record its current-state fingerprint
+    s_base = bus.execute(
+        CreateSnapshotCommand(world_id=world_id, snapshot_id="s_base", label="Base")
+    )
+    base_state_sha = s_base.data["canonical_root_sha256"]
+    assert compute_current_state_hash(repo, world_id) == base_state_sha
+
+    # Mutate and undo -> current-state fingerprint MUST return identically to base_state_sha!
+    bus.execute(StepClockCommand(world_id=world_id, ticks=5))
+    assert compute_current_state_hash(repo, world_id) != base_state_sha
+    bus.execute(UndoCommand(world_id=world_id))
+    assert compute_current_state_hash(repo, world_id) == base_state_sha
+
+    # Drive event journal past 5,000 total events
+    current_seq = repo.get_undo_state(world_id).last_event_seq
+    remaining = 5005 - current_seq
+    for _ in range(remaining):
+        bus.execute(StepClockCommand(world_id=world_id, ticks=1))
+
+    assert repo.get_undo_state(world_id).last_event_seq >= 5005
+    assert len(repo.get_undo_state(world_id).event_chain_sha256) == 64
+
+    # Measure CreateSnapshot latency at >5,000 events + 40 historical 128x128 blobs
+    t0 = time.perf_counter()
+    s_5k = bus.execute(
+        CreateSnapshotCommand(world_id=world_id, snapshot_id="s_5000", label="At 5k Events")
+    )
+    elapsed_ms = (time.perf_counter() - t0) * 1000.0
+    assert elapsed_ms < 100.0, (
+        f"Snapshot at 5,000 events took {elapsed_ms:.2f} ms (target < 100 ms)"
+    )
+    assert s_5k.data["canonical_root_sha256"] == compute_current_state_hash(repo, world_id)
+
+    # Restoring S_base after 5,000 events restores exact current-state fingerprint base_state_sha!
+    bus.execute(RestoreSnapshotCommand(world_id=world_id, snapshot_id="s_base"))
+    assert compute_current_state_hash(repo, world_id) == base_state_sha

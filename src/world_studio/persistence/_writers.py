@@ -564,6 +564,7 @@ def insert_immutable_raster_blob_if_absent(
     raw_byte_len: int,
     compressed_data: bytes,
     encoding: str = "wsr1_zlib",
+    world_id: str | None = None,
 ) -> None:
     conn = _check_tx(tx)
     conn.execute(
@@ -572,6 +573,19 @@ def insert_immutable_raster_blob_if_absent(
         VALUES (?, ?, ?, ?, ?)
         """,
         (blob_sha256, encoding, cells_per_side, raw_byte_len, compressed_data),
+    )
+    if world_id is not None:
+        conn.execute(
+            "INSERT OR IGNORE INTO world_raster_blobs (world_id, blob_sha256) VALUES (?, ?)",
+            (world_id, blob_sha256),
+        )
+
+
+def register_world_raster_blob(tx: WriteTransaction, *, world_id: str, blob_sha256: str) -> None:
+    conn = _check_tx(tx)
+    conn.execute(
+        "INSERT OR IGNORE INTO world_raster_blobs (world_id, blob_sha256) VALUES (?, ?)",
+        (world_id, blob_sha256),
     )
 
 
@@ -812,6 +826,11 @@ def append_event(
     return computed_sha
 
 
+def advance_event_chain_sha256(prev_chain_sha256: str, seq: int, event_sha256: str) -> str:
+    """Advance the running O(1) event-chain SHA-256 digest."""
+    return hashlib.sha256(f"{prev_chain_sha256}:{seq:012d}:{event_sha256}\n".encode()).hexdigest()
+
+
 def upsert_undo_state(
     tx: WriteTransaction,
     *,
@@ -819,22 +838,27 @@ def upsert_undo_state(
     undo_stack: list[int],
     redo_stack: list[int],
     last_event_seq: int,
+    event_chain_sha256: str,
 ) -> None:
     conn = _check_tx(tx)
     conn.execute(
         """
-        INSERT INTO undo_state (world_id, undo_stack_json, redo_stack_json, last_event_seq)
-        VALUES (?, ?, ?, ?)
+        INSERT INTO undo_state (
+            world_id, undo_stack_json, redo_stack_json, last_event_seq, event_chain_sha256
+        )
+        VALUES (?, ?, ?, ?, ?)
         ON CONFLICT(world_id) DO UPDATE SET
             undo_stack_json = excluded.undo_stack_json,
             redo_stack_json = excluded.redo_stack_json,
-            last_event_seq = excluded.last_event_seq
+            last_event_seq = excluded.last_event_seq,
+            event_chain_sha256 = excluded.event_chain_sha256
         """,
         (
             world_id,
             canonical_json_dumps(undo_stack),
             canonical_json_dumps(redo_stack),
             last_event_seq,
+            event_chain_sha256,
         ),
     )
 

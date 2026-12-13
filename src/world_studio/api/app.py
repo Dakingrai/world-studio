@@ -225,9 +225,7 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
         ).model_dump(mode="json")
 
     @app.get("/api/worlds/{world_id}/definitions")
-    def list_definitions(
-        world_id: str, include_archived: bool = False
-    ) -> list[dict[str, Any]]:
+    def list_definitions(world_id: str, include_archived: bool = False) -> list[dict[str, Any]]:
         repo.get_world(world_id)
         return [
             d.model_dump(mode="json")
@@ -263,7 +261,9 @@ def create_app(db_path: Path | str | None = None) -> FastAPI:
     ) -> list[dict[str, Any]]:
         repo.get_world(world_id)
         if None not in (min_x, min_y, max_x, max_y):
-            assert min_x is not None and min_y is not None and max_x is not None and max_y is not None
+            assert (
+                min_x is not None and min_y is not None and max_x is not None and max_y is not None
+            )
             items = repo.query_instances_in_bbox(
                 world_id, BBox(min_x, min_y, max_x, max_y), archetype_id=archetype_id
             )

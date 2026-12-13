@@ -264,6 +264,9 @@ class RuleConfigRecord(BaseModel):
     updated_event_seq: int
 
 
+EMPTY_EVENT_CHAIN_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+
 class UndoStateRecord(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -271,6 +274,7 @@ class UndoStateRecord(BaseModel):
     undo_stack: list[int] = Field(default_factory=list)
     redo_stack: list[int] = Field(default_factory=list)
     last_event_seq: int = 0
+    event_chain_sha256: str = EMPTY_EVENT_CHAIN_SHA256
 
 
 class SnapshotRecord(BaseModel):

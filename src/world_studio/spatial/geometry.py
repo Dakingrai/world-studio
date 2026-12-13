@@ -66,7 +66,12 @@ def distance_point_to_geometry(px: float, py: float, geom: PlanarGeometry) -> fl
         best = math.inf
         for i in range(len(pts) - 1):
             d = distance_point_to_segment(
-                px, py, float(pts[i][0]), float(pts[i][1]), float(pts[i + 1][0]), float(pts[i + 1][1])
+                px,
+                py,
+                float(pts[i][0]),
+                float(pts[i][1]),
+                float(pts[i + 1][0]),
+                float(pts[i + 1][1]),
             )
             if d < best:
                 best = d

@@ -12,6 +12,7 @@ from world_studio.core.errors import ValidationError
 from world_studio.core.types import new_id, utc_now_iso
 from world_studio.persistence.db import Database
 from world_studio.persistence.queries import ReadRepository
+from world_studio.schemas_entities.models import EMPTY_EVENT_CHAIN_SHA256
 
 
 @dataclass
@@ -119,7 +120,7 @@ class CommandBus:
             final_clock = repo.get_world_clock(world_id)
             event_id = new_id("evt")
 
-            _writers.append_event(
+            event_sha = _writers.append_event(
                 tx,
                 world_id=world_id,
                 seq=ctx.seq,
@@ -137,6 +138,13 @@ class CommandBus:
                 inverse_payload=out.inverse_payload,
                 rule_snapshot=out.rule_snapshot,
             )
+
+            prev_chain = (
+                undo_state.event_chain_sha256
+                if undo_state is not None
+                else EMPTY_EVENT_CHAIN_SHA256
+            )
+            next_chain = _writers.advance_event_chain_sha256(prev_chain, ctx.seq, event_sha)
 
             if out.custom_undo_stack is not None and out.custom_redo_stack is not None:
                 new_undo_stack = out.custom_undo_stack
@@ -157,6 +165,7 @@ class CommandBus:
                 undo_stack=new_undo_stack,
                 redo_stack=new_redo_stack,
                 last_event_seq=ctx.seq,
+                event_chain_sha256=next_chain,
             )
             _writers.touch_world_updated_at(tx, world_id=world_id, timestamp=timestamp)
 
@@ -353,6 +362,7 @@ class CommandBus:
                     cells_per_side=int(blob_info["cells_per_side"]),
                     raw_byte_len=len(raw_wsr),
                     compressed_data=compress_wsr1(raw_wsr),
+                    world_id=world_id,
                 )
 
             for ch in bundle["active_chunks"]:
@@ -409,10 +419,12 @@ class CommandBus:
                     created_at=str(snap["created_at"]),
                 )
 
+            running_chain = EMPTY_EVENT_CHAIN_SHA256
             for ev in bundle["events"]:
+                seq_num = int(ev["seq"])
                 computed_sha = _writers.compute_event_sha256(
                     world_id=world_id,
-                    seq=int(ev["seq"]),
+                    seq=seq_num,
                     event_id=str(ev["event_id"]),
                     command_type=str(ev["command_type"]),
                     actor_kind=str(ev["actor_kind"]),
@@ -429,12 +441,12 @@ class CommandBus:
                 )
                 if computed_sha != ev["event_sha256"]:
                     raise CanonicalHashMismatchError(
-                        f"Event seq={ev['seq']} SHA-256 mismatch: expected {ev['event_sha256']}, got {computed_sha}"
+                        f"Event seq={seq_num} SHA-256 mismatch: expected {ev['event_sha256']}, got {computed_sha}"
                     )
                 _writers.append_event(
                     tx,
                     world_id=world_id,
-                    seq=int(ev["seq"]),
+                    seq=seq_num,
                     event_id=str(ev["event_id"]),
                     command_type=str(ev["command_type"]),
                     actor_kind=str(ev["actor_kind"]),
@@ -450,13 +462,22 @@ class CommandBus:
                     rule_snapshot=ev.get("rule_snapshot"),
                     event_sha256=computed_sha,
                 )
+                running_chain = _writers.advance_event_chain_sha256(
+                    running_chain, seq_num, computed_sha
+                )
 
             us = bundle["undo_state"]
+            expected_chain = str(us.get("event_chain_sha256", running_chain))
+            if running_chain != expected_chain:
+                raise CanonicalHashMismatchError(
+                    f"Event chain SHA-256 mismatch: expected {expected_chain}, got {running_chain}"
+                )
             _writers.upsert_undo_state(
                 tx,
                 world_id=world_id,
                 undo_stack=[int(x) for x in us["undo_stack"]],
                 redo_stack=[int(x) for x in us["redo_stack"]],
                 last_event_seq=int(us["last_event_seq"]),
+                event_chain_sha256=running_chain,
             )
             return world_id

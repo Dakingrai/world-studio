@@ -20,7 +20,7 @@ from world_studio.core.errors import (
     UndoNothingToUndoError,
 )
 from world_studio.core.types import PlanarGeometry, ProvenanceValue, new_id
-from world_studio.persistence.canonical_hash import compute_canonical_world_hash
+from world_studio.persistence.canonical_hash import compute_current_state_hash
 from world_studio.persistence.queries import ReadRepository
 
 
@@ -306,7 +306,7 @@ def register_history_handlers(bus: CommandBus) -> None:
         if snap_id in existing_ids:
             raise ConflictError(f"Snapshot '{snap_id}' already exists in world '{cmd.world_id}'")
 
-        digest = compute_canonical_world_hash(ctx.repo, cmd.world_id)
+        state_sha256 = compute_current_state_hash(ctx.repo, cmd.world_id)
         bundle = capture_working_state_bundle(ctx.repo, cmd.world_id)
         prev_seq = ctx.seq - 1
 
@@ -318,7 +318,7 @@ def register_history_handlers(bus: CommandBus) -> None:
             description=cmd.description,
             event_seq=prev_seq,
             world_tick=ctx.world_tick,
-            canonical_root_sha256=digest.canonical_root_sha256,
+            canonical_root_sha256=state_sha256,
             state_bundle=bundle,
             created_at=ctx.timestamp,
         )
@@ -327,7 +327,7 @@ def register_history_handlers(bus: CommandBus) -> None:
             "label": cmd.label.strip(),
             "description": cmd.description,
             "checkpoint_event_seq": prev_seq,
-            "canonical_root_sha256": digest.canonical_root_sha256,
+            "canonical_root_sha256": state_sha256,
         }
         return HandlerOutput(
             world_id=cmd.world_id,
@@ -337,7 +337,7 @@ def register_history_handlers(bus: CommandBus) -> None:
             affected_targets=[f"snapshot:{snap_id}"],
             result_data={
                 "snapshot_id": snap_id,
-                "canonical_root_sha256": digest.canonical_root_sha256,
+                "canonical_root_sha256": state_sha256,
             },
         )
 
@@ -429,6 +429,10 @@ def register_history_handlers(bus: CommandBus) -> None:
         branched_clock = dict(branched_bundle["clock"])
         branched_clock["prng_seed"] = seed
         branched_bundle["clock"] = branched_clock
+        for ref in branched_bundle.get("raster_chunk_refs", []):
+            _writers.register_world_raster_blob(
+                ctx.tx, world_id=new_world_id, blob_sha256=str(ref["blob_sha256"])
+            )
         apply_working_state_bundle(ctx, new_world_id, branched_bundle)
 
         payload = {
