@@ -1,6 +1,6 @@
 # ADR-004: Active World Clock, Multi-Rate Stateful Simulation, Action-Proposal Contract & Auto-Snapshot Retention
 
-- **Status:** Proposed (Pre-M3 Gate — Awaiting Review)
+- **Status:** Accepted (Pre-M2.1b / Pre-M3 Gate)
 - **Date:** 2026-12-13
 - **Deciders:** World Studio Architecture
 - **Related:** `docs/decisions/ADR-001-non-destructive-undo.md`, `docs/schemas/data-model.md`, `docs/rules/rule-plugin-contract.md`, `docs/schemas/canonical-export-hash.md`
@@ -58,9 +58,12 @@ Before writing M3 application code, four architectural mechanisms must be locked
 
 ## 3. Decision & Detailed Contract
 
-### 3.1 Deterministic Single-Tick Pipeline (`τ = t + 1`)
+### 3.1 Deterministic Single-Tick Pipeline (`τ = t + 1`) & Default Tick Length
 
-When advancing from `current_tick = t` by `N >= 1` ticks, the engine executes each tick `τ` in `t + 1 .. t + N` identically:
+- **Default Tick Length:** `seconds_per_tick = 3600.0` SI seconds (`1 hour/tick`; configurable per world via `CreateWorldCommand` / `ConfigureClockCommand`). For an `86,400 s` world day and `360`-day orbital year, `1 day = 24 ticks`, `1 season (90 d) = 2,160 ticks`, and `1 full year = 8,640 ticks` (`8,760 ticks` for a `365`-day year).
+- **1-Year Acceptance Runtime Target:** At `seconds_per_tick = 3600.0 s`, advancing the M3 tropical river village sandbox world (~16 inhabitants, 4 households, buildings, cultivated fields, and chunked rasters) across **1 full orbital year (`8,640–8,760` ticks)**—including seasonal raster refreshes and tiered auto-snapshots—MUST complete in **`< 5.0 seconds`** on a standard developer laptop (target `~1.0–2.5 s`). Within multi-tick `advance_ticks(N)` calls, quiet intermediate hours with zero due `ScheduledEvent`s and zero due `STATEFUL_TICK` rules coalesce pure clock-cursor advancement without redundant SQLite writes while preserving exact tick-by-tick equivalence (`advance_ticks(N) == N × advance_ticks(1)` on `compute_current_state_hash`).
+
+When advancing from `current_tick = t` by `N >= 1` ticks, the engine executes each active tick `τ` in `t + 1 .. t + N` identically:
 
 1. **Clock & Calendar Resolution:**
    - Advance logical clock cursor to `τ` (`elapsed_seconds = τ * seconds_per_tick`) and resolve `CalendarReadout(τ)` (`year`, `day_of_year`, `day_fraction`, `active_season_id`) from the world's calendar singleton semantics.
@@ -127,11 +130,21 @@ class ScheduleEventProposal(BaseModel):
     reason: str
 ```
 
-### 3.3 Pre-Industrial Domain Constraint & M4 Boundary
+### 3.3 Technology as World Content, Zero Magic Numbers in Rules & M4 Boundary
 
-- **Zero hardcoded village entities:** All M3 rules select entities exclusively via closed `ArchetypeRole` and `FieldSemantic` contracts (`SCHEMA_SEMANTICS_VERSION = 2`) and navigable `relationships` (`member_of_household`, `parent_of`, `partner_of`, `kin_of`, `occupies_shelter`, `tends_field`, `uses_storage`, `enrolled_at`, `teaches_at`).
-- **Pre-industrial equipment semantics:** `tool_or_vehicle` definitions declare `power_mode: Literal["manual", "animal_draft", "mechanical_water_wind"]` (validated enum; motorized/electrical power modes do not exist in the M3 vocabulary).
-- **Strict M4 separation:** M3 inhabitants operate solely on objective world state and deterministic Tier-0 rule proposals. Per-inhabitant subjective belief graphs and SLM/LLM cognition remain strictly deferred to Milestone 4, which will emit the same `StateTransitionProposal` envelopes into `ProposalValidator`.
+1. **Technology level is world content, never engine vocabulary:**
+   - The platform MUST NOT hardcode `"pre-industrial"` power enums (such as banning `"motorized"` or `"electric"` in engine code), because a world's technology evolves over years and different worlds have different tech eras.
+   - Instead, a world's technology singleton fundamental declares `permitted_power_sources` (`FieldSemantic.PERMITTED_POWER_SOURCES`, `FieldType.JSON` list of strings, e.g., `["manual", "animal_draft", "mechanical"]` in the M3 pre-industrial tropical village sandbox).
+   - `tool_or_vehicle` definitions declare `power_source` (`FieldSemantic.POWER_SOURCE`, `FieldType.STRING`). Catalog validation, `ProposalValidator`, and consistency rules check each equipment definition's `power_source` against **that world's** authored `permitted_power_sources` singleton value (emitting/rejecting disallowed capabilities per world, or propagating `unknown` if `permitted_power_sources` is unauthored). Advancing a society's technological era later requires only updating the world's singleton data—zero engine changes.
+2. **Zero world numbers in rule code (enforced by AST architecture test):**
+   - Every domain quantity used by any `RulePlugin`—including adult/child daily food rations (`kg/day`), crop maturation days (`day`), base yields (`kg/m^2`), moisture/temperature thresholds (`1`, `K`), adulthood and school age thresholds (`yr`), daily school instruction duration (`s`), storage spoilage rates (`1/day`), structural decay/maintenance rates (`1/yr`), and tool/cart multipliers—MUST come from either:
+     - An **authored Archetype/Definition/Instance/Singleton field** (via `FieldSemantic`), or
+     - A **declared typed `RuleParameterSpec`** on `RuleMetadata.parameters` with canonical `si_unit` and valid range,
+     and MUST be surfaced in `rule.explain(target)` (`inputs` and `parameters`).
+   - An AST architecture guard test (`tests/architecture/test_import_boundaries.py`) scans `src/world_studio/simulation/rules/*.py` outside `RuleMetadata` declarations and rejects bare domain numeric literals in rule evaluation logic (permitting only structural math identities `{-1, 0, 0.5, 1, 2, 100}` and floating-point zero-division epsilons `<= 1e-6`).
+3. **Zero hardcoded village entities & strict M4 separation:**
+   - All M3 rules select entities exclusively via closed `ArchetypeRole` and `FieldSemantic` contracts (`SCHEMA_SEMANTICS_VERSION = 2`) and navigable `relationships`.
+   - M3 inhabitants operate solely on objective world state and deterministic Tier-0 rule proposals. Per-inhabitant subjective belief graphs and SLM/LLM cognition remain strictly deferred to Milestone 4, which will emit the same `StateTransitionProposal` envelopes into `ProposalValidator`.
 
 ---
 

@@ -144,13 +144,15 @@ All tests execute against ephemeral SQLite databases and clearly isolated synthe
 
 ---
 
-### Step M3.1 — Extended SI Units & Closed v2 Settlement, Household/Kinship, School & Pre-Industrial Semantics
-**Tests written first (`tests/unit/test_m3_settlement_semantics.py`):**
-- `test_extended_si_units_orbital_years_area_yield_and_daily_rations`:
-  - Verify conversions and range checks for `yr` (world-local orbital years), `t <-> kg`, `kg/m^2 <-> kg/ha, t/ha`, and `kg/day <-> g/day` in both Python and Vitest (`studio-web/src/units.test.ts`).
-- `test_register_m3_settlement_archetypes_and_reject_non_preindustrial_power`:
-  - Verify registration of `inhabitant`, `household`, `shelter` (`timber_wood` / `cut_stone`), `storage_structure`, `cultivated_field`, `education_building` (school), `tool_or_vehicle` (wooden carts, iron tools, mechanical tools), and `construction_material`.
-  - Verify `RegisterArchetypeCommand` rejects unknown roles/semantics, wrong SI units, or any `power_source` enum admitting motorized or electrical power (`motor`, `diesel`, `electric`, etc.).
+### Step M3.1 — Extended SI Units, World-Declared Technology Capabilities, Zero-Magic-Number Guard & Closed v2 Settlement Semantics
+**Tests written first (`tests/unit/test_m3_settlement_semantics.py`, `tests/architecture/test_import_boundaries.py`):**
+- `test_extended_si_units_orbital_years_rates_area_yield_and_daily_rations`:
+  - Verify conversions and range checks for `yr` (world-local orbital years), `1/day` (`%/day`), `1/yr` (`%/yr`), `t <-> kg`, `kg/m^2 <-> kg/ha, t/ha`, and `kg/day <-> g/day` in both Python and Vitest (`studio-web/src/units.test.ts`).
+- `test_technology_capabilities_are_world_content_not_hardcoded_engine_enums`:
+  - Verify a world's technology singleton declares `permitted_power_sources` (e.g., `["manual", "animal_draft", "mechanical"]` in a pre-industrial world, or `["manual", "electric"]` in a futuristic test world!).
+  - Verify creating a `tool_or_vehicle` definition or executing a proposal using a `power_source` outside **that world's** `permitted_power_sources` is rejected / flagged per world—without hardcoding power-mode exclusions in engine vocabulary.
+- `test_no_domain_magic_numbers_in_rule_plugins` (AST architecture guard):
+  - Parse `src/world_studio/simulation/rules/*.py` and assert zero bare domain numeric constants exist outside `RuleParameterSpec` declarations (every physical/demographic/agricultural threshold and rate must come from authored archetype fields or typed SI rule parameters surfaced in `explain()`).
 - `test_household_and_kinship_relationship_validation`:
   - Verify navigable relationships (`member_of_household`, `parent_of`, `partner_of`, `kin_of`, `occupies_shelter`, `tends_field`, `uses_storage`, `enrolled_at`, `teaches_at`), rejecting `parent_of` cycles and surfacing `KINSHIP_AGE_INCONSISTENCY` when a parent's `inhabitant_age <=` a child's `inhabitant_age`.
 
@@ -209,8 +211,8 @@ All tests execute against ephemeral SQLite databases and clearly isolated synthe
   - **Environment:** Tropical river (`roles: [surface_water]`), valley/upland terrain across chunk boundaries, warm frost-free climate with wet/dry monsoon rainfall seasonality.
   - **Demography & Kinship:** `10 adults` and `6 children` across `4 households` with explicit `parent_of`, `partner_of`, and `kin_of` relationships (including one `15.5 yr` youth who reaches `16.0 yr` adulthood mid-year).
   - **Buildings & Fields:** Wood and stone `shelter` buildings (`timber_wood`, `cut_stone`), a village `storage_structure` (granary), a village `education_building` (**school**) staffed by an adult teacher with the children enrolled, and riparian + upland `cultivated_field` polygons.
-  - **Pre-Industrial Technology:** Catalog `tool_or_vehicle` definitions for wooden handcarts/oxcarts, iron hoes/sickles, and a mechanical grain mill (zero motor vehicles or electricity).
-- Step deterministically through **at least one full orbital year (`360` days)** and verify:
+  - **Pre-Industrial Technology (World-Declared Content):** Technology singleton declares `permitted_power_sources: ["manual", "animal_draft", "mechanical"]`; catalog `tool_or_vehicle` definitions author wooden handcarts/oxcarts, iron hoes/sickles, and a mechanical grain mill (verifying an out-of-era `"diesel_engine"` or `"electric_motor"` definition is rejected by this world's technology fundamental).
+- At default `seconds_per_tick = 3600.0 s` (`1 hr/tick`, `8,640` ticks for a `360`-day year), step deterministically through **at least one full orbital year (`< 5.0 s` runtime target)** and verify:
   1. Wet- vs. dry-season soil moisture and crop growth differentiation between riparian and upland fields.
   2. Full agricultural & domestic loop: planting → growth → harvest with iron/mechanical tools → cart transport into storage → daily household ration consumption → shelter upkeep.
   3. Children attend the school and gain `education_progress`; the `15.5 yr` youth comes of age mid-year and transitions to adult status.

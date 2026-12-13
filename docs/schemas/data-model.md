@@ -7,7 +7,7 @@ This document is the authoritative schema specification for **Milestones 1a–3 
 ## 1. Core Design Invariants
 
 1. **Zero silent defaults to zero:** Every property on singleton fundamentals, definitions, and instances is wrapped in `ProvenanceValue(value, si_unit, epistemic_state, ...)` where `epistemic_state = "unknown"` requires `value = None`.
-2. **SI units internally:** All numeric quantities are persisted in canonical SI / world-orbital units (`m`, `m^2`, `K`, `dK`, `s`, `day`, `yr`, `deg`, `K/m`, `m/m`, `1/m^2`, `kg`, `kg/m^2`, `kg/day`, `1` for dimensionless fractions). Display units (`°C`, `mm`, `km`, `ha`, `t`, `kg/ha`, `t/ha`, `g/day`, `hr`) live purely in schema metadata and UI converters. Note `day` and `yr` denote world-local orbital days and years resolved via the world's registered calendar fundamentals rather than hardcoded Earth constants.
+2. **SI units internally:** All numeric quantities are persisted in canonical SI / world-orbital units (`m`, `m^2`, `K`, `dK`, `s`, `day`, `yr`, `1/day`, `1/yr`, `deg`, `K/m`, `m/m`, `1/m^2`, `kg`, `kg/m^2`, `kg/day`, `1` for dimensionless fractions). Display units (`°C`, `mm`, `km`, `ha`, `t`, `kg/ha`, `t/ha`, `g/day`, `hr`, `%/day`, `%/yr`) live purely in schema metadata and UI converters. Note `day` and `yr` denote world-local orbital days and years resolved via the world's registered calendar fundamentals rather than hardcoded Earth constants.
 3. **Fundamentals as Registered Singleton Archetypes:** Planetary, astronomical/calendar, and regional climate fundamentals are **not** hardcoded tables or fixed Pydantic classes. They are registered from YAML as `kind: singleton` Archetypes and instantiated as world-scoped singleton `instances`. Seasons are either **derived** from `axial_tilt_deg` + `reference_latitude_deg` (+ `days_per_year`) or **authored/pinned** using standard property provenance—never dual-authored.
 4. **Unified Archetype-Driven Entities & Planar Geometries:** There is no hardcoded `vector_features` table or `feature_type` enum. Feature types (rivers, ponds, regions, buildings, roads, trees) come strictly from registered Archetypes:
    - `entity_pair`: Reusable Catalog `Definition` + individual `Instances` bound to `(definition_id, definition_version)`.
@@ -518,6 +518,7 @@ class FieldSemantic(StrEnum):
     MEAN_ANNUAL_TEMP = "mean_annual_temp"                      # float, K
     SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"        # float, dK
     LAPSE_RATE = "lapse_rate"                                  # float, K/m
+    PERMITTED_POWER_SOURCES = "permitted_power_sources"        # json (list[str]), None (world tech fundamental!)
 
     # Surface-water spatial feature attributes (requires role surface_water)
     WATER_CHANNEL_WIDTH = "water_channel_width"                # float, m
@@ -532,6 +533,7 @@ class FieldSemantic(StrEnum):
 
     # M3 Inhabitant demography, needs & education (requires role inhabitant)
     ADULTHOOD_AGE = "adulthood_age"                            # float, yr (definition_fields: adult >= threshold)
+    SCHOOL_AGE_RANGE = "school_age_range"                      # range_float, yr (definition_fields: eligible student ages)
     ADULT_DAILY_RATION = "adult_daily_ration"                  # float, kg/day (definition_fields)
     CHILD_DAILY_RATION = "child_daily_ration"                  # float, kg/day (definition_fields)
     INHABITANT_AGE = "inhabitant_age"                          # float, yr (instance_fields)
@@ -546,8 +548,10 @@ class FieldSemantic(StrEnum):
     PRIMARY_MATERIAL = "primary_material"                      # string, None (references construction_material slug)
     SHELTER_CAPACITY = "shelter_capacity"                      # int, None (shelter)
     STUDENT_CAPACITY = "student_capacity"                      # int, None (education_building)
+    DAILY_INSTRUCTION_DURATION = "daily_instruction_duration"  # float, s (display hr, education_building)
     STRUCTURAL_CONDITION = "structural_condition"              # float, 1 ([0, 1], shelter/storage/education_building)
     STORAGE_CAPACITY_MASS = "storage_capacity_mass"            # float, kg (storage_structure / household)
+    STORAGE_SPOILAGE_RATE = "storage_spoilage_rate"            # float, 1/day (storage_structure / household)
     FOOD_STOCK_MASS = "food_stock_mass"                        # float, kg (storage_structure / household)
     EQUIPMENT_INVENTORY = "equipment_inventory"                # json, None ({tool_slug: count} on household/storage)
 
@@ -560,8 +564,8 @@ class FieldSemantic(StrEnum):
     CROP_HEALTH = "crop_health"                                # float, 1 ([0, 1], instance_fields)
     HARVESTABLE_YIELD_MASS = "harvestable_yield_mass"          # float, kg (instance_fields)
 
-    # M3 Pre-industrial tools & carts (requires role tool_or_vehicle)
-    POWER_SOURCE = "power_source"                              # enum {"manual", "animal_draft", "mechanical_water_wind"}
+    # M3 Equipment, tools & vehicles (requires role tool_or_vehicle; checked against world permitted_power_sources)
+    POWER_SOURCE = "power_source"                              # string, None (validated against singleton permitted_power_sources)
     CULTIVATION_SPEED_MULTIPLIER = "cultivation_speed_multiplier" # float, 1 (definition_fields)
     HAUL_CAPACITY_MASS = "haul_capacity_mass"                  # float, kg (definition_fields)
 
