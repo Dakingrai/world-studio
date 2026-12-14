@@ -242,12 +242,20 @@ export class ThreeVillageRenderer {
       this.onCameraChange?.();
     });
 
-    // Gentle WASD / Arrow-key eye-level walking (ignored when typing in inputs)
+    // Gentle WASD / Arrow-key eye-level walking (ignored only when typing in text inputs)
     this.onKeyDownBound = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement | null)?.tagName;
-      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === "TEXTAREA" || tag === "SELECT") return;
+      if (tag === "INPUT") {
+        const inputType = (target as HTMLInputElement).type?.toLowerCase();
+        if (inputType !== "checkbox" && inputType !== "range" && inputType !== "radio") {
+          return;
+        }
+      }
       const k = e.key.toLowerCase();
       if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+        e.preventDefault();
         this.keysDown.add(k);
         this.tween = null;
       }
