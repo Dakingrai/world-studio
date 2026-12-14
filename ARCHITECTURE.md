@@ -8,7 +8,7 @@ Three architectural invariants govern the entire system:
 
 1. **Single Authoritative Working Store + Canonical Portability:** SQLite is the sole working truth (including immutable copies of registered YAML/JSON Archetypes). Deterministic directory exports verified by SHA-256 canonical content hashes provide Git-friendly longevity.
 2. **Single Transactional Command Layer:** Every state mutation—author edits, archetype registration, definition versioning/migration, raster brush strokes, vector edits, snapshot restores, undo/redo, and simulation commits—flows through `world_studio.core.commands.CommandBus`, updating working tables and appending an immutable event record in **one atomic SQLite transaction**.
-3. **Explicit Epistemic & Spatial Rigor:** Every property carries an explicit epistemic state (`unknown`, `authored`, `derived`, `constrained`, `pinned`), every raster chunk carries an explicit validity mask, and spatial rules evaluate seamlessly across chunk borders via `halo_meters`-padded neighbor buffers.
+3. **Explicit Epistemic & Spatial Rigor:** Every property carries an explicit epistemic state (`unknown`, `authored`, `simulated`, `derived`, `constrained`, `pinned`), every raster chunk carries an explicit validity mask, and spatial rules evaluate seamlessly across chunk borders via `halo_meters`-padded neighbor buffers.
 
 ```mermaid
 flowchart TB
@@ -182,18 +182,19 @@ To make out-of-band database writes structurally impossible—not merely discour
 - Registering a modified YAML file creates `archetype_version + 1` without mutating or breaking existing definitions or instances bound to earlier versions.
 
 ### 4.2 Epistemic State & Provenance Model
-Every entity property and spatial value distinguishes five epistemic states:
+Every entity property and spatial value distinguishes six epistemic states:
 - `unknown` — Unauthored / uncharted. Never coerced to `0`.
 - `authored` — Directly entered by the human author.
-- `derived` — Computed by a versioned `RulePlugin` from upstream state.
+- `simulated` — Persistent world state evolved over time by a `STATEFUL_TICK` `RulePlugin` (included in authoritative state hashes).
+- `derived` — Stateless derived value computed by a versioned `RulePlugin` from current upstream state (excluded from authoritative state hashes).
 - `constrained` — Bounded or governed by an author-defined invariant/constraint.
-- `pinned` — Author override on a derived property; **preserves both the pinned value and the underlying simulated value** for side-by-side inspection.
+- `pinned` — Author override on a derived or simulated property; **preserves both the pinned value and the underlying simulated value** for side-by-side inspection.
 
 ### 4.3 Time, Calendar & Reproducibility
 - An explicit `WorldClock` tracks monotonic integer simulation `current_tick` independent of wall-clock time.
 - Mapping `tick <-> world calendar date/season` is defined strictly by the world's registered astronomical fundamentals (`day_length_seconds`, `days_per_year`, `seasons`, `reference_latitude_deg`).
 - Each world holds a deterministic `prng_seed` (`int64`); rule executions derive deterministic substreams via `SHA-256(world_seed || rule_id || rule_version || tick || chunk_coord)` so evaluation order never alters stochastic results.
-- Every simulation command records active rule versions, parameter hashes, PRNG seed, and (in future M4) external nondeterministic inputs inside `events.rule_snapshot_json`.
+- Every simulation command records active rule versions, parameter hashes, PRNG seed, and (in future M5) external nondeterministic inputs inside `events.rule_snapshot_json`.
 
 ### 4.4 World Studio Web Workspaces (M1c & M2)
 - **World:** Planar 2D Canvas map (pan/zoom across negative & positive metric coordinates), chunk activation, layer stack/opacity, raster brushes (paint & erase-to-unknown), vector drawing, sky/climate fundamentals panel, and point inspection with Causal Explanations.
@@ -211,3 +212,4 @@ Every entity property and spatial value distinguishes five epistemic states:
 - [ADR-002: Planar Chunk Layout, Explicit Unknown Masks & Cross-Chunk Halo Reads](docs/decisions/ADR-002-planar-chunks-halos-unknown-masks.md)
 - [ADR-003: Aggregate Raster vs. Individual Instance Vegetation Coexistence (Design Doc Only — Deferred Past M3)](docs/decisions/ADR-003-aggregate-vs-instance-vegetation.md)
 - [ADR-004: Active World Clock, Multi-Rate Stateful Simulation, Action-Proposal Contract & Auto-Snapshot Retention](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)
+- [ADR-005: Constraint Taxonomy, Mechanisms Over Institutions & Minimal Milestone 3 Architecture](docs/decisions/ADR-005-constraint-taxonomy-and-mechanisms-not-institutions.md)

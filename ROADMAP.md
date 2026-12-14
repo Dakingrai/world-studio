@@ -11,8 +11,10 @@ Each gate must be documented, implemented, and verified by automated tests (usin
 | **M1c** *(Completed)* | Five Studio Workspaces (World, Catalog, Entities, Rules, History) + Markdown Notes & References; Read-Only Archetype Inspector + YAML Registration UI; Auto-Generated Unit/Provenance Forms; UI Undo/Redo | **Passed:** 56 fast Python tests + property fuzz suite + 8 Vitest tests + end-to-end live browser verification across all workspaces |
 | **M2** *(Completed)* | Editable Sky/Calendar & Climate Fundamentals; Python `RulePlugin` Registry & Halo-Aware Dependency DAG; Soil Moisture, Growing Season & Species Suitability Rasters; Plant Placement, Consistency Warnings, Pinning/Overrides, `rule.explain(target)` Causal Panel | **Passed:** 66 Python tests (including slow 40×300 fuzz & 5,000-event `<100ms` snapshot benchmark) + 9 Vitest tests + end-to-end live browser verification |
 | **M2.1** *(Completed — Prerequisite to M3)* | **Part A *(Completed)*:** Replace all name/field-alias guessing in `rules/_shared.py` and `SimulationRunner` with closed YAML `roles`/`semantics`, registry contract checks, explicit `explain()` role provenance, UI unbound-input warnings, and incremental-vs-full recalculation property fuzzing.<br>**Part B *(Completed)*:** Tropical wet/dry rainfall seasonality (`seasonal_rainfall_amplitude`, `wet_season_peak_day`) on climate fundamentals + clock-day seasonal `env.soil_moisture` (`v1.1.0`) modulation & joint hydrothermal `env.growing_season` (`v1.1.0`) + AST no-magic-number rule guard. | **Passed:** `75` fast + `3` slow Python tests + `9` Vitest tests (`ruff`, `mypy --strict`, and `vite build` clean) |
-| **M3** *(Planned — After M2.1b)* | Active World Clock (`1` tick / `N` ticks / `1` day / `next season` + cancelable Studio Play/Pause), Scheduled Events, Multi-Rate `STATEFUL_TICK` Engine & `ProposalValidator` ([ADR-004](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)), Tiered Auto-Snapshot Retention (`keep last K + 1 per season`), and Pre-Industrial Settlement & Ecological Loop (households, kinship, adult/child aging, wood/stone shelters, storage, village school, cultivated fields, carts + iron/mechanical tools; **ADR-003 deferred past M3**) | **Exit Gate:** Bit-exact clock determinism test (`same start + seed + N ticks => identical state hash`), bounded auto-snapshot storage-growth test, live UI clock verification, and **1-Year Sandbox Tropical River Village Acceptance Test** (~10 adults, 6 children, households/kinship, wood/stone shelters, storage, school, carts + iron/mechanical tools) |
-| *Post-M3 (`M3.5+` / `M4` / `M5`)* | *Deferred out of M3: ADR-003 Aggregate/Instance Vegetation Coexistence & `Promote`/`Demote` (`M3.5+`), Per-Inhabitant Subjective Memory & Tiered SLM/LLM Cognition (`M4`), Pluggable 3D Client (`M5`)* | *Boundaries preserved only; no implementation in M3* |
+| **M3** *(Completed — Amended by [ADR-005](docs/decisions/ADR-005-constraint-taxonomy-and-mechanisms-not-institutions.md))* | Active World Clock (`86,400 s` `1 day/tick` default + `1` tick / `N` ticks / `1` day / `next season` + cancelable Studio Play/Pause), `EpistemicState.SIMULATED`, 4-Kind Constraint Taxonomy & `ProposalValidator` ([ADR-004](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md), [ADR-005](docs/decisions/ADR-005-constraint-taxonomy-and-mechanisms-not-institutions.md)), Tiered Auto-Snapshot Retention (`keep last K + 1 per season`), Unified `HABITAT_SPECIES` Plant/Crop Biology + Growing-Period Suitability Warnings, Declared `RelationshipSemantic` Bindings, and Minimal Natural vs. Actor Mechanisms (`bio.plant_growth`, `bio.aging_and_spoilage`, `act.harvest`, `act.eat`; **ADR-003 deferred past M3**) | **Passed:** `89` fast + `3` slow Python tests + `9` Vitest tests (`ruff`, `mypy --strict`, and `vite build` clean), including 1-Year Sandbox Tropical River Village determinism & causal counterfactuals |
+| **M4** *(Planned — Two Stages: `M4a` -> Review -> `M4b`, `ADR-006` at M4 start)* | **Pluggable 3D Client & Explorability:**<br>• **Constraints (`ADR-006` at M4 start):** (1) Read-only client over existing HTTP API (world state, rasters, geometries, instances, clock; may invoke existing clock-advance/snapshot endpoints, zero simulation logic or direct world writes). (2) Visual presentation is strictly client-side (viewer config or plain descriptive fields—never engine `FieldSemantic`s or roles; surface any genuinely missing world data for discussion rather than adding silently).<br>• **M4a (Rough Viewer):** Elevation terrain mesh, river strip, simple shapes for buildings, fields/plants scaled by growth, storage indicators, day/season time controls, orbit camera -> **stop for review**.<br>• **M4b (Painterly Style):** Stylized painterly rendering pass built atop reviewed M4a. | **Exit Gate:** M4a interactive 3D village inspection & clock stepping reviewed and approved before M4b |
+| **M5** *(Planned — Post-M4)* | **Subjective Memory & Tiered Autonomous Cognition:** Per-inhabitant subjective memory graphs (strictly isolated from objective world tables and author Markdown notes) + tiered autonomous cognition (`rules -> SLMs -> LLMs`) emitting declarative proposals through `ProposalValidator` & `CommandBus`, with external nondeterministic inputs logged in `events.rule_snapshot_json` for deterministic replay | **Exit Gate:** Autonomous inhabitant perception/memory isolation & deterministic replay verification |
+| *Deferred (`M3.5+`)* | *ADR-003 Aggregate/Instance Vegetation Coexistence & `Promote`/`Demote` scale-transition commands* | *Design doc retained; deferred until multi-scale vegetation density requires it* |
 
 ---
 
@@ -144,88 +146,67 @@ All tests execute against ephemeral SQLite databases and clearly isolated synthe
 
 ---
 
-### Step M3.1 — Extended SI Units, World-Declared Technology Capabilities, Zero-Magic-Number Guard & Closed v2 Settlement Semantics
-**Tests written first (`tests/unit/test_m3_settlement_semantics.py`, `tests/architecture/test_import_boundaries.py`):**
+### Step M3.1 — Extended SI Units, Constraint Taxonomy, Unified Plant Biology & Minimal Mechanism Semantics (ADR-005)
+**Tests (`tests/unit/test_m3_settlement_semantics.py`, `tests/architecture/test_import_boundaries.py`):**
 - `test_extended_si_units_orbital_years_rates_area_yield_and_daily_rations`:
-  - Verify conversions and range checks for `yr` (world-local orbital years), `1/day` (`%/day`), `1/yr` (`%/yr`), `t <-> kg`, `kg/m^2 <-> kg/ha, t/ha`, and `kg/day <-> g/day` in both Python and Vitest (`studio-web/src/units.test.ts`).
-- `test_technology_capabilities_are_world_content_not_hardcoded_engine_enums`:
-  - Verify a world's technology singleton declares `permitted_power_sources` (e.g., `["manual", "animal_draft", "mechanical"]` in a pre-industrial world, or `["manual", "electric"]` in a futuristic test world!).
-  - Verify creating a `tool_or_vehicle` definition or executing a proposal using a `power_source` outside **that world's** `permitted_power_sources` is rejected / flagged per world—without hardcoding power-mode exclusions in engine vocabulary.
-- `test_no_domain_magic_numbers_in_rule_plugins` (AST architecture guard):
-  - Parse `src/world_studio/simulation/rules/*.py` and assert zero bare domain numeric constants exist outside `RuleParameterSpec` declarations (every physical/demographic/agricultural threshold and rate must come from authored archetype fields or typed SI rule parameters surfaced in `explain()`).
-- `test_household_and_kinship_relationship_validation`:
-  - Verify navigable relationships (`member_of_household`, `parent_of`, `partner_of`, `kin_of`, `occupies_shelter`, `tends_field`, `uses_storage`, `enrolled_at`, `teaches_at`), rejecting `parent_of` cycles and surfacing `KINSHIP_AGE_INCONSISTENCY` when a parent's `inhabitant_age <=` a child's `inhabitant_age`.
-
-**Implementation:**
-- `schemas_entities/units.py`, `studio-web/src/units.ts`, `schemas_entities/semantics.py` (`SCHEMA_SEMANTICS_VERSION = 2`), `schemas_entities/validator.py`, `core/commands/handlers/entities.py`.
+  - Verify conversions and range checks for `yr`, `1/day` (`%/day`), `1/yr` (`%/yr`), `t <-> kg`, `kg/m^2 <-> kg/ha, t/ha`, and `kg/day <-> g/day` in both Python and Vitest (`studio-web/src/units.test.ts`).
+- `test_technology_capabilities_allow_author_exceptions_with_warning_and_enforce_on_simulation`:
+  - Verify a world's technology singleton declares `permitted_power_sources` (e.g., `["manual", "animal_draft", "mechanical"]`) without blocking author creation of unusual/anomalous `power_source` definitions or instances (surfacing non-blocking `CAPABILITY_POWER_SOURCE_MISMATCH` warnings instead), while `ProposalValidator` enforces `permitted_power_sources` on simulation proposals.
+- `test_no_domain_magic_numbers_in_rule_plugins` (AST architecture guard).
+- `test_unified_plant_crop_semantics_and_structural_relationship_integrity`:
+  - Verify crops reuse `ArchetypeRole.HABITAT_SPECIES` and `habitat_*` tolerances alongside `crop_maturation_days` and `crop_base_yield`; verify `CreateRelationshipCommand` blocks dangling endpoint references while keeping kinship, household, housing, and school relationships free of hardcoded engine role contracts.
 
 ---
 
-### Step M3.2 — Active Clock Engine, Scheduled Events, Proposal Validator, Determinism & Auto-Snapshot Retention (ADR-004)
-**Tests written first (`tests/integration/test_stateful_clock_and_retention.py`):**
-- `test_proposal_validator_enforces_bounds_conservation_and_pin_immunity`:
-  - Verify `ProposalValidator` clamps/rejects out-of-range or negative-inventory proposals, conserves mass across `TransferInventoryProposal`, and **never** overwrites `EpistemicState.PINNED` properties (recording `simulated_value` while keeping the author's pinned override intact).
+### Step M3.2 — Active Daily Clock Engine, Proposal Validator, `EpistemicState.SIMULATED`, Determinism & Auto-Snapshot Retention (ADR-004 / ADR-005)
+**Tests (`tests/integration/test_stateful_clock_and_retention.py`):**
+- `test_proposal_validator_enforces_bounds_conservation_world_tech_and_pin_immunity`:
+  - Verify `ProposalValidator` clamps/rejects out-of-range or negative-quantity proposals, conserves mass across `TransferQuantityProposal`, rejects disallowed `power_source` simulation proposals, writes `EpistemicState.SIMULATED` on unpinned mutations, and **never** overwrites `EpistemicState.PINNED` properties (recording `simulated_value` beneath the pin).
 - `test_clock_determinism_identical_start_seed_and_ticks_yield_identical_state_hash`:
-  - Build two identical seeded worlds `W_a` and `W_b` with scheduled events and multi-rate `STATEFUL_TICK` rules.
-  - Advance `W_a` by `N` ticks in one batch (`advance_ticks(N)`), advance `W_b` via mixed discrete steps (`1` tick, `1` day, `next_season`) totaling `N` ticks, and export/import `W_a` mid-run into `W_c` for the remaining ticks.
-  - Assert `compute_current_state_hash(W_a) == compute_current_state_hash(W_b) == compute_current_state_hash(W_c)` bit-for-bit.
+  - At default `seconds_per_tick = 86400.0` (`1 day/tick`), verify advancing `W_a` in one batch (`advance_ticks(N)`), advancing `W_b` via mixed discrete steps (`1` tick, `next_day`, `next_season`), and exporting/importing mid-run into `W_c` yield bit-identical `compute_current_state_hash`.
 - `test_auto_snapshot_retention_policy_and_bounded_storage_growth`:
-  - Configure daily auto-snapshots (`keep_recent = 8`, `keep_one_per_season = True`), create 2 manual author snapshots, and step through `400` world days (`> 1` full year across 4 seasons).
-  - Assert both manual snapshots survive untouched, total auto-snapshots are `<= 8 + elapsed_seasons` (with one anchor retained per elapsed season), and SQLite `snapshots` byte/row storage growth plateaus rather than growing linearly with elapsed days.
-- `test_adr001_undo_refused_on_stateful_tick_mutated_target_and_allowed_on_untouched_note`:
-  - Verify `UndoCommand` raises `UndoBlockedBySimulationError` (directing to `RestoreSnapshot`) when a subsequent `stateful_tick` event mutated the target entity, while undoing an unrelated Markdown note edit succeeds cleanly.
-
-**Implementation:**
-- `persistence/schema.py` (idempotent `snapshots.is_auto` / `season_key` columns), `persistence/_writers.py`, `persistence/queries.py`, `core/clock.py` (`ScheduledEvent`, retention settings), `simulation/proposals.py` (`StateTransitionProposal`, `ProposalValidator`), `core/commands/handlers/simulation.py` (`ApplyStatefulTickCommand`), `core/commands/handlers/history.py` (tiered auto-snapshot pruning), `simulation/runner.py` (`advance_ticks`).
+  - Step across multiple simulated years (`>= 5` years / `20` seasons) with daily auto-snapshots (`keep_recent = 8`, `keep_one_per_season = True`) and manual snapshots; verify manual snapshots survive untouched and auto-snapshots remain `<= 8 + elapsed_seasons`.
+- `test_adr001_undo_refused_on_stateful_tick_mutated_target_and_allowed_on_untouched_note`.
 
 ---
 
-### Step M3.3 — Stateful Pre-Industrial Settlement, Crop, Household, School & Aging Rule Plugins
-**Tests written first (`tests/integration/test_m3_settlement_rules.py`):**
-- `test_crop_cycle_growth_dry_stress_and_harvest_readiness`:
-  - Verify `agro.crop_cycle` advances `crop_growth_progress` inside moisture/temperature ranges, penalizes `crop_health` under dry-season upland drought while river-seepage fields thrive, and computes `harvestable_yield_mass` from planar polygon area ($m^2$) × `crop_base_yield` × `crop_health`.
-- `test_household_labor_preindustrial_tools_carts_shelter_maintenance_and_school`:
-  - Verify `civ.household_work_and_school` staffs `education_building` with assigned adult teacher(s), increments enrolled children's `education_progress` (and emits `UNSTAFFED_SCHOOL` if no adult teaches), boosts field cultivation with iron/mechanical tools, hauls harvested grain into `storage_structure` using wooden carts, and maintains wood/stone `shelter` condition.
-- `test_metabolism_rations_and_child_to_adult_transition`:
-  - Verify `civ.metabolism_and_aging` withdraws adult vs. child daily rations from household/village storage, ages inhabitants by `1 / days_per_year` `yr` per world day, transitions a youth crossing `adulthood_age` from `"child"` (attending school) to `"adult"` (contributing household labor), and surfaces `FOOD_SHORTAGE` when stores run dry.
-
-**Implementation:**
-- `simulation/rules/crop_cycle.py`, `simulation/rules/household_work_and_school.py`, `simulation/rules/metabolism_and_aging.py`, and `simulation/rules/__init__.py`.
+### Step M3.3 — Separated Natural-Process & Actor-Activity Mechanism Plugins
+**Tests (`tests/integration/test_m3_mechanisms.py`):**
+- `test_plant_growth_riparian_vs_dry_upland_differentiation`:
+  - Verify `bio.plant_growth` advances `crop_growth_progress` on unified `habitat_species` polygons inside moisture/temperature tolerances, penalizes `crop_health` under dry-season upland drought while river-seepage plots thrive, and materializes `harvestable_yield_mass = area_m2 * crop_base_yield * crop_health`.
+- `test_continuous_aging_and_passive_storage_spoilage`:
+  - Verify `bio.aging_and_spoilage` increments `inhabitant_age` continuously by `dt_days / days_per_year` `yr` without binary `life_stage` flips and applies optional `storage_spoilage_rate` (`1/day`) to `storage` stock.
+- `test_actor_harvest_seasonal_replanting_and_daily_eating`:
+  - Verify `act.harvest` and `act.eat` resolve direct and 1-hop (`member_of`) `cultivates` / `uses_storage` relationships, conserve mass from `harvestable_yield_mass` into `food_stock_mass`, wait fallow in dry upland seasons before replanting, withdraw `daily_food_need`, and record soft `FOOD_SHORTAGE` warnings/events when stores run dry.
 
 ---
 
-### Step M3.4 — FastAPI Clock/Simulation Endpoints & Studio Web Active Clock, Kinship & Snapshot Retention UI
-**Tests written first (`tests/integration/test_m3_clock_api.py` + Vitest):**
-- Verify `POST /api/worlds/{world_id}/clock/advance` (`ticks` or `until: "next_day" | "next_season"`), `PATCH /api/worlds/{world_id}/clock/config`, and `POST/DELETE /api/worlds/{world_id}/clock/schedule`.
-- Studio Web (`App.tsx`, `HistoryWorkspace.tsx`, `EntitiesWorkspace.tsx`):
-  - Active Clock transport bar: Pause / cancelable Play loop, `+1 Tick`, `+1 Day`, `Next Season`, live calendar/season readout, and auto-snapshot retention configuration (`interval`, `keep last K`, `1 per season`).
-  - History workspace: Auto vs. Manual snapshot badges (`season_key` tags) + Scheduled Events queue panel.
-  - Entities workspace: Household & kinship navigation pills (`household`, `parents/children/partners`, `shelter`, `fields`, `school`), `life_stage` / `inhabitant_age` / `education_progress` / inventory display.
-- Verify live in the built-in browser with zero console errors.
+### Step M3.4 — FastAPI Clock Endpoints & Studio Web Active Clock / Snapshot Retention UI
+**Tests (`tests/integration/test_m3_clock_api.py` + Vitest):**
+- Verify `POST /api/worlds/{world_id}/clock/advance` (`ticks` or `until: "next_day" | "next_season"`) and `PATCH /api/worlds/{world_id}/clock` (including auto-snapshot retention settings).
+- Studio Web (`App.tsx`, `HistoryWorkspace.tsx`, `ArchetypePropertyForm.tsx`):
+  - Active Clock transport bar: Pause / cancelable Play loop, `+1 Tick`, `+1 Day`, `Next Season`, live calendar/season readout, and auto-snapshot retention controls.
+  - History workspace: Auto vs. Manual snapshot badges (`season_key` tags).
+  - Provenance badges: Support `simulated` provenance display alongside `authored`, `derived`, `pinned`, and `unknown`.
 
 ---
 
 ### Step M3.5 — 1-Year Sandbox Tropical River Village Acceptance Gate
 **Acceptance test (`tests/integration/test_m3_tropical_village_year.py`):**
-- Author a complete **sandbox world** (strictly isolated from canon and runtime workspace) representing a **pre-industrial tropical river village**:
+- Author a complete **sandbox world** configuring fundamental mechanisms as a **pre-industrial tropical river village**:
   - **Environment:** Tropical river (`roles: [surface_water]`), valley/upland terrain across chunk boundaries, warm frost-free climate with wet/dry monsoon rainfall seasonality.
-  - **Demography & Kinship:** `10 adults` and `6 children` across `4 households` with explicit `parent_of`, `partner_of`, and `kin_of` relationships (including one `15.5 yr` youth who reaches `16.0 yr` adulthood mid-year).
-  - **Buildings & Fields:** Wood and stone `shelter` buildings (`timber_wood`, `cut_stone`), a village `storage_structure` (granary), a village `education_building` (**school**) staffed by an adult teacher with the children enrolled, and riparian + upland `cultivated_field` polygons.
-  - **Pre-Industrial Technology (World-Declared Content):** Technology singleton declares `permitted_power_sources: ["manual", "animal_draft", "mechanical"]`; catalog `tool_or_vehicle` definitions author wooden handcarts/oxcarts, iron hoes/sickles, and a mechanical grain mill (verifying an out-of-era `"diesel_engine"` or `"electric_motor"` definition is rejected by this world's technology fundamental).
-- At default `seconds_per_tick = 3600.0 s` (`1 hr/tick`, `8,640` ticks for a `360`-day year), step deterministically through **at least one full orbital year (`< 5.0 s` runtime target)** and verify:
-  1. Wet- vs. dry-season soil moisture and crop growth differentiation between riparian and upland fields.
-  2. Full agricultural & domestic loop: planting → growth → harvest with iron/mechanical tools → cart transport into storage → daily household ration consumption → shelter upkeep.
-  3. Children attend the school and gain `education_progress`; the `15.5 yr` youth comes of age mid-year and transitions to adult status.
-  4. Tiered auto-snapshot retention preserves the last `K` + 1 anchor snapshot per season with bounded storage growth.
-  5. Replaying from `tick = 0` with the same `prng_seed` (and across canonical export/import into a fresh SQLite DB) produces the **exact same `compute_current_state_hash`** at the end of Year 1.
+  - **Inhabitants, Households & Kinship:** `10` older inhabitants and `6` younger inhabitants (including a `15.5 yr` villager) across `4` households (`member_of`) with descriptive `parent_of`, `partner_of`, and `kin_of` relationships.
+  - **Buildings, Materials, School & Fields:** Wood and stone house instances (`timber_wood`, `cut_stone` material definitions), a village `storage` granary, a village schoolhouse instance with descriptive teacher/student links and curriculum notes, and riparian + upland cultivated `habitat_species` polygons.
+  - **Technology Capabilities:** Technology singleton declares `permitted_power_sources: ["manual", "animal_draft", "mechanical"]`; wooden carts and iron tools exist as definitions/instances (verifying an author-placed `"electric"` relic emits a non-blocking capability warning while simulation proposals using `"electric"` are rejected).
+- At default `seconds_per_tick = 86400.0 s` (`1 day/tick`, `360` ticks for a `360`-day year), step deterministically through **at least one full orbital year (`< 2.0 s` runtime target)** and verify seasonal field differentiation, harvest -> storage -> eating mass flow, continuous aging (`15.5 -> 16.5 yr`), tiered seasonal auto-snapshots, and bit-exact `compute_current_state_hash` equivalence across replay and export/import.
 
 ---
 
 ## 5. Milestone 3 Success Criteria Checklist
 
 - [x] **M2.1a *(Done)*:** Zero name/field-alias guessing in rules or runner; closed `roles`/`semantics` enforced at registration and surfaced in `explain()` and Studio Web.
-- [x] **M2.1b *(Done)*:** Tropical wet/dry rainfall seasonality (`seasonal_rainfall_amplitude`, `wet_season_peak_day`) modulates `soil_moisture` across wet/dry orbital days (with river seepage buffering riparian cells in the dry season), bounds hydrothermal `growing_season_days` (`frost_threshold_k` + `min_growth_rainfall_m`), and enforces the AST zero-magic-number guard across all rule plugins.
-- [ ] **ADR-003 Deferred:** No `vegetation_zone` reconciliation or `Promote`/`Demote` commands in M3; fields and notable trees are `Instances` and wider vegetation stays as M2 suitability rasters.
-- [ ] **Settlement, Households, Kinship, Age & School:** Closed v2 roles/semantics support adults vs. children, households, kinship graphs, wood/stone shelters, storage, cultivated fields, a village school, and strictly pre-industrial carts + iron/mechanical tools.
-- [ ] **Deterministic Active Clock & Retention:** Discrete stepping (`1` tick / `N` ticks / `1` day / `next season`) + cancelable Play/Pause UI + `same start + seed + N ticks => identical state hash` test + bounded auto-snapshot retention (`last K + 1 per season`) storage-growth test.
-- [ ] **1-Year Tropical River Village Acceptance Gate:** Sandbox village (~10 adults, 6 children) authored and stepped deterministically through `>= 1` full year end-to-end.
+- [x] **M2.1b *(Done)*:** Tropical wet/dry rainfall seasonality (`seasonal_rainfall_amplitude`, `wet_season_peak_day`) modulates `soil_moisture` across wet/dry orbital days, bounds hydrothermal `growing_season_days`, and enforces the AST zero-magic-number guard.
+- [x] **ADR-003 Deferred:** No `vegetation_zone` reconciliation or `Promote`/`Demote` commands in M3.
+- [x] **ADR-005 Mechanisms & Constraint Taxonomy:** Minimal roles (`surface_water`, `habitat_species`, `inhabitant`, `storage`), unified plant/crop biology, `EpistemicState.SIMULATED`, structural relationship reference checks, growing-period plant suitability warnings, and non-blocking author capability checks.
+- [x] **Deterministic Active Clock & Retention:** Daily default stepping (`1` tick / `N` ticks / `next day` / `next season`) + cancelable Play/Pause UI + `same start + seed + N ticks => identical state hash` test + bounded auto-snapshot retention (`last K + 1 per season`) storage-growth test.
+- [x] **1-Year Tropical River Village Acceptance Gate:** Sandbox village (~10 adults, 6 children) configured on fundamental mechanisms and stepped deterministically through `>= 1` full year end-to-end.

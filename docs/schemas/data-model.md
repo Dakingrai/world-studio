@@ -55,7 +55,7 @@ CREATE TABLE worlds (
 CREATE TABLE world_clock (
     world_id              TEXT PRIMARY KEY REFERENCES worlds(world_id),
     current_tick          INTEGER NOT NULL DEFAULT 0 CHECK (current_tick >= 0),
-    seconds_per_tick      REAL NOT NULL DEFAULT 3600.0 CHECK (seconds_per_tick > 0.0),
+    seconds_per_tick      REAL NOT NULL DEFAULT 86400.0 CHECK (seconds_per_tick > 0.0),
     is_paused             INTEGER NOT NULL DEFAULT 1 CHECK (is_paused IN (0, 1)),
     prng_state_json       TEXT NOT NULL,
     scheduled_events_json TEXT NOT NULL DEFAULT '[]',
@@ -446,6 +446,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 class EpistemicState(StrEnum):
     UNKNOWN = "unknown"
     AUTHORED = "authored"
+    SIMULATED = "simulated"
     DERIVED = "derived"
     CONSTRAINED = "constrained"
     PINNED = "pinned"
@@ -492,18 +493,12 @@ class ProvenanceValue(BaseModel):
 SCHEMA_SEMANTICS_VERSION = 2
 
 class ArchetypeRole(StrEnum):
-    # M2 environmental & ecological roles
+    # M2 environmental & ecological roles (unified wild + cultivated plant biology)
     SURFACE_WATER = "surface_water"
     HABITAT_SPECIES = "habitat_species"
-    # M3 pre-industrial settlement, demography, agriculture & education roles
+    # M3 minimal fundamental roles (mechanisms, not institutions — ADR-005)
     INHABITANT = "inhabitant"
-    HOUSEHOLD = "household"
-    SHELTER = "shelter"
-    STORAGE_STRUCTURE = "storage_structure"
-    CULTIVATED_FIELD = "cultivated_field"
-    EDUCATION_BUILDING = "education_building"
-    TOOL_OR_VEHICLE = "tool_or_vehicle"
-    CONSTRUCTION_MATERIAL = "construction_material"
+    STORAGE = "storage"
 
 class FieldSemantic(StrEnum):
     # Singleton fundamentals (single-authority across world singletons)
@@ -518,56 +513,39 @@ class FieldSemantic(StrEnum):
     MEAN_ANNUAL_TEMP = "mean_annual_temp"                      # float, K
     SEASONAL_TEMP_AMPLITUDE = "seasonal_temp_amplitude"        # float, dK
     LAPSE_RATE = "lapse_rate"                                  # float, K/m
-    PERMITTED_POWER_SOURCES = "permitted_power_sources"        # json (list[str]), None (world tech fundamental!)
+    PERMITTED_POWER_SOURCES = "permitted_power_sources"        # json (list[str]), None (world capability config)
 
-    # Surface-water spatial feature attributes (requires role surface_water)
-    WATER_CHANNEL_WIDTH = "water_channel_width"                # float, m
-
-    # Habitat species definition requirements & derived suitability (requires role habitat_species)
+    # Unified plant species biology, suitability & optional crop growth/yield (requires role habitat_species)
     HABITAT_MOISTURE_RANGE = "habitat_moisture_range"          # range_float, 1
     HABITAT_GROWING_DAYS_RANGE = "habitat_growing_days_range"  # range_float, day
     HABITAT_GROWING_DAYS_MIN = "habitat_growing_days_min"      # float, day
     HABITAT_ELEVATION_RANGE = "habitat_elevation_range"        # range_float, m
     HABITAT_TEMPERATURE_RANGE = "habitat_temperature_range"    # range_float, K
     HABITAT_SUITABILITY = "habitat_suitability"                # float, 1 (derived_by_rule required)
-
-    # M3 Inhabitant demography, needs & education (requires role inhabitant)
-    ADULTHOOD_AGE = "adulthood_age"                            # float, yr (definition_fields: adult >= threshold)
-    SCHOOL_AGE_RANGE = "school_age_range"                      # range_float, yr (definition_fields: eligible student ages)
-    ADULT_DAILY_RATION = "adult_daily_ration"                  # float, kg/day (definition_fields)
-    CHILD_DAILY_RATION = "child_daily_ration"                  # float, kg/day (definition_fields)
-    INHABITANT_AGE = "inhabitant_age"                          # float, yr (instance_fields)
-    LIFE_STAGE = "life_stage"                                  # enum {"child", "adult"}, None (instance_fields)
-    NUTRITION_LEVEL = "nutrition_level"                        # float, 1 ([0, 1], instance_fields)
-    ENERGY_LEVEL = "energy_level"                              # float, 1 ([0, 1], instance_fields)
-    EDUCATION_PROGRESS = "education_progress"                  # float, s (display hr, instance_fields)
-    CURRENT_ACTIVITY = "current_activity"                      # string, None (instance_fields)
-
-    # M3 Households, shelters, storage, materials & school buildings
-    MATERIAL_DURABILITY_YEARS = "material_durability_years"    # float, yr (definition_fields, construction_material)
-    PRIMARY_MATERIAL = "primary_material"                      # string, None (references construction_material slug)
-    SHELTER_CAPACITY = "shelter_capacity"                      # int, None (shelter)
-    STUDENT_CAPACITY = "student_capacity"                      # int, None (education_building)
-    DAILY_INSTRUCTION_DURATION = "daily_instruction_duration"  # float, s (display hr, education_building)
-    STRUCTURAL_CONDITION = "structural_condition"              # float, 1 ([0, 1], shelter/storage/education_building)
-    STORAGE_CAPACITY_MASS = "storage_capacity_mass"            # float, kg (storage_structure / household)
-    STORAGE_SPOILAGE_RATE = "storage_spoilage_rate"            # float, 1/day (storage_structure / household)
-    FOOD_STOCK_MASS = "food_stock_mass"                        # float, kg (storage_structure / household)
-    EQUIPMENT_INVENTORY = "equipment_inventory"                # json, None ({tool_slug: count} on household/storage)
-
-    # M3 Cultivated fields & crops (requires role cultivated_field)
     CROP_MATURATION_DAYS = "crop_maturation_days"              # float, day (definition_fields)
     CROP_BASE_YIELD = "crop_base_yield"                        # float, kg/m^2 (display kg/ha, definition_fields)
-    CROP_MOISTURE_RANGE = "crop_moisture_range"                # range_float, 1 (definition_fields)
-    CROP_TEMPERATURE_RANGE = "crop_temperature_range"          # range_float, K (definition_fields)
     CROP_GROWTH_PROGRESS = "crop_growth_progress"              # float, 1 ([0, 1], instance_fields)
     CROP_HEALTH = "crop_health"                                # float, 1 ([0, 1], instance_fields)
     HARVESTABLE_YIELD_MASS = "harvestable_yield_mass"          # float, kg (instance_fields)
 
-    # M3 Equipment, tools & vehicles (requires role tool_or_vehicle; checked against world permitted_power_sources)
-    POWER_SOURCE = "power_source"                              # string, None (validated against singleton permitted_power_sources)
-    CULTIVATION_SPEED_MULTIPLIER = "cultivation_speed_multiplier" # float, 1 (definition_fields)
-    HAUL_CAPACITY_MASS = "haul_capacity_mass"                  # float, kg (definition_fields)
+    # M3 Inhabitant continuous aging & metabolic food need (requires role inhabitant)
+    INHABITANT_AGE = "inhabitant_age"                          # float, yr (instance_fields)
+    DAILY_FOOD_NEED = "daily_food_need"                        # float, kg/day (definition_fields or instance_fields)
+
+    # M3 Storage container stock, capacity & passive spoilage (requires role storage)
+    STORAGE_CAPACITY_MASS = "storage_capacity_mass"            # float, kg (definition_fields or instance_fields)
+    STORAGE_SPOILAGE_RATE = "storage_spoilage_rate"            # float, 1/day (definition_fields or instance_fields)
+    FOOD_STOCK_MASS = "food_stock_mass"                        # float, kg (instance_fields)
+
+    # M3 Capability power mode on any equipment, vehicle, or machine definition/instance
+    POWER_SOURCE = "power_source"                              # string/enum, None (checked against permitted_power_sources)
+
+class RelationshipSemantic(StrEnum):
+    """Closed vocabulary of relationship semantics consumed by active engine mechanisms."""
+    MEMBER_OF = "member_of"          # 1-hop group membership for shared cultivation/storage/tool access
+    CULTIVATES = "cultivates"        # actor or group -> cultivated habitat_species stand
+    USES_STORAGE = "uses_storage"    # actor or group -> storage container
+    USES_TOOL = "uses_tool"          # actor or group -> tool/equipment definition or instance (capability check)
 
 class ArchetypeKind(StrEnum):
     ENTITY_PAIR = "entity_pair"                  # Reusable Definition + Instances
@@ -705,48 +683,33 @@ class DerivedRecalculationMetadata(BaseModel):
     output_sha256: str
 ```
 
-### 3.6 Household, Kinship & Settlement Relationships (M3)
+### 3.6 Relationships & Structural Integrity (M3 / ADR-005)
 
-M3 models households, kinship, agricultural tenure, shelter occupancy, and school enrollment via the `relationships` table (validated against each registered Archetype's `allowed_relationships`):
+`CreateRelationshipCommand` enforces **Structural** referential integrity (both `source_id` and `target_id` must resolve to active world objects, and `DeleteInstanceCommand` atomically soft-deletes/restores incident relationships on delete/undo) plus optional YAML `allowed_relationships`.
 
-| `rel_type` | `source_kind` Role | `target_kind` Role | Semantics & Consistency Checks |
-| --- | --- | --- | --- |
-| `member_of_household` | `inhabitant` | `household` | Binds an adult or child to a domestic unit sharing shelter, provisions, and tools. |
-| `parent_of` | `inhabitant` | `inhabitant` | Directed kinship link; emits `KINSHIP_AGE_INCONSISTENCY` warning if `parent.inhabitant_age <= child.inhabitant_age` and rejects directed cycles. |
-| `partner_of` | `inhabitant` | `inhabitant` | Adult partnership/spousal kinship link (emits warning if either endpoint is `< adulthood_age`). |
-| `kin_of` | `inhabitant` | `inhabitant` | General extended kinship link (sibling, grandparent, cousin) with optional `properties: {"relation": "..."}`. |
-| `occupies_shelter` | `household` | `shelter` | Assigns a household to a wood/stone shelter; emits `SHELTER_OVER_CAPACITY` warning if members exceed `shelter_capacity`. |
-| `tends_field` | `household` | `cultivated_field` | Assigns cultivation & harvest responsibility for a field polygon to a household. |
-| `uses_storage` | `household` | `storage_structure` | Connects a household to a household or communal granary/storehouse for harvest deposits and daily ration withdrawals. |
-| `enrolled_at` | `inhabitant` | `education_building` | Enrolls a child (`inhabitant_age < adulthood_age`) at a school building. |
-| `teaches_at` | `inhabitant` | `education_building` | Assigns an adult instructor (`inhabitant_age >= adulthood_age`) to staff a school building. |
+Only three minimal relationship types are traversed by M3 mechanism plugins (`act.harvest` and `act.eat`), while kinship, household, housing, and school relationships (`parent_of`, `partner_of`, `kin_of`, `lives_in`, `teaches_at`, `attends`, etc.) remain completely freeform world data:
+
+| `rel_type` | Traversed By | Semantics |
+| --- | --- | --- |
+| `member_of` | `act.harvest`, `act.eat` | Optional 1-hop social grouping (e.g., household, commune, crew) allowing members to share `cultivates` and `uses_storage` links without requiring a hardcoded `household` role. |
+| `cultivates` | `act.harvest` | Connects an `inhabitant` (or a group they are `member_of`) to a cultivated `habitat_species` instance for harvesting and seasonal replanting. |
+| `uses_storage` | `act.harvest`, `act.eat` | Connects an `inhabitant` (or a group they are `member_of`) to a `storage` instance for harvest deposits and daily food withdrawals. |
 
 ### 3.7 World Clock Auto-Snapshot Configuration & Retention (`WorldClockState` + `SnapshotRecord`)
 
-`WorldClockState` (persisted in `world_clock.prng_state_json` + `scheduled_events_json`) includes deterministic auto-snapshot retention parameters (see [ADR-004](../decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)):
+`WorldClockState` (persisted in `world_clock.prng_state_json`) defaults to `seconds_per_tick = 86400.0` (`1` world day) and includes deterministic auto-snapshot retention parameters (see [ADR-004](../decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md), [ADR-005](../decisions/ADR-005-constraint-taxonomy-and-mechanisms-not-institutions.md)):
 
 ```python
-class ScheduledEvent(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    schedule_id: str
-    due_tick: int = Field(ge=1)
-    priority: int = 100
-    event_type: str
-    target_id: str
-    proposer_rule_id: str | None = None
-    payload: dict[str, Any] = Field(default_factory=dict)
-
 class WorldClockState(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     world_id: str
     current_tick: int = Field(default=0, ge=0)
-    seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+    seconds_per_tick: float = Field(default=86400.0, gt=0.0)
     is_paused: bool = True
     prng_seed: int
     prng_step_counter: int = Field(default=0, ge=0)
-    scheduled_events: list[ScheduledEvent] = Field(default_factory=list)
+    scheduled_events: list[dict[str, Any]] = Field(default_factory=list)
     auto_snapshot_interval_ticks: int | None = Field(default=None, ge=1)
     auto_snapshot_keep_recent: int = Field(default=10, ge=1)
     auto_snapshot_keep_one_per_season: bool = True
