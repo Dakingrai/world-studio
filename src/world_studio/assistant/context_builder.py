@@ -126,10 +126,19 @@ def _summarize_elevation(repo: ReadRepository, world_id: str, chunk_size_m: floa
     }
 
 
-def build_ecology_context(repo: ReadRepository, world_id: str) -> dict[str, Any]:
+def build_ecology_context(
+    repo: ReadRepository, world_id: str, *, domain: str = "ecology"
+) -> dict[str, Any]:
     """Assemble a concise, domain-scoped JSON context of authoritative world state."""
     world = repo.get_world(world_id)
     active_chunks = repo.list_active_chunks(world_id)
+
+    elev_chunk_coords = {
+        (int(r["cx"]), int(r["cy"]))
+        for r in repo.list_raster_chunk_refs(world_id)
+        if r["layer_id"] == "elevation" and r["plane"] == "authored"
+    }
+    unpainted_chunks = sorted(set(active_chunks) - elev_chunk_coords)
 
     bounds: dict[str, float] | None = None
     if active_chunks:
@@ -204,10 +213,11 @@ def build_ecology_context(repo: ReadRepository, world_id: str) -> dict[str, Any]
         for r in relationships
     ]
 
-    ecology_notes = [
+    domain_tag = f"domain:{domain}"
+    domain_notes = [
         {"note_id": n.note_id, "title": n.title, "tags": n.tags, "body_md": n.body_md[:800]}
         for n in repo.list_notes(world_id, include_deleted=False)
-        if "domain:ecology" in n.tags or "ecology" in n.tags
+        if domain_tag in n.tags or domain in n.tags
     ]
 
     return {
@@ -216,6 +226,9 @@ def build_ecology_context(repo: ReadRepository, world_id: str) -> dict[str, Any]
             "name": world.name,
             "description": world.description,
             "chunk_size_m": world.chunk_size_m,
+            "active_chunks": [list(c) for c in sorted(active_chunks)],
+            "elevation_painted_chunks": [list(c) for c in sorted(elev_chunk_coords)],
+            "unpainted_active_chunks": [list(c) for c in unpainted_chunks],
             "active_bounds_m": bounds,
             "elevation_summary": _summarize_elevation(repo, world_id, world.chunk_size_m),
         },
@@ -245,5 +258,5 @@ def build_ecology_context(repo: ReadRepository, world_id: str) -> dict[str, Any]
         "existing_definitions": defs_summary,
         "existing_instances": insts_summary,
         "existing_relationships": rels_summary,
-        "ecology_notes": ecology_notes,
+        "domain_notes": domain_notes,
     }

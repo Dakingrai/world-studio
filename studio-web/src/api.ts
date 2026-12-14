@@ -259,13 +259,22 @@ export interface ClarificationAnswer {
   answer: string;
 }
 
-export type PreviewVisualKind = "pasture" | "livestock" | "shelter" | "plant" | "water" | "other";
+export type PreviewVisualKind =
+  | "pasture"
+  | "livestock"
+  | "shelter"
+  | "plant"
+  | "water"
+  | "terrain"
+  | "other";
 
 export interface ProposedChange {
   ref: string | null;
   summary: string;
   command_type:
     | "RegisterArchetype"
+    | "ActivateChunks"
+    | "PaintTerrainRegion"
     | "CreateDefinition"
     | "UpdateDefinition"
     | "CreateInstance"
@@ -845,6 +854,7 @@ export const api = {
   interpretEcology: (
     worldId: string,
     payload: {
+      domain?: "ecology" | "geography";
       description: string;
       model?: string | null;
       spatial_context?: { geometry: PlanarGeometry; label?: string } | null;
@@ -860,6 +870,7 @@ export const api = {
   applyEcologyProposal: (
     worldId: string,
     payload: {
+      domain?: "ecology" | "geography";
       description?: string | null;
       description_note_id?: string | null;
       label?: string;

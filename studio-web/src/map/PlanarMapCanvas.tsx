@@ -532,7 +532,9 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
                 ? "#a855f7"
                 : ov.kind === "water"
                   ? "#38bdf8"
-                  : "#f97316";
+                  : ov.kind === "terrain"
+                    ? "#14b8a6"
+                    : "#f97316";
         ctx.save();
         ctx.strokeStyle = color;
         ctx.fillStyle = `${color}33`;

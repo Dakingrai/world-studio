@@ -402,3 +402,87 @@ def test_ecology_proposal_can_register_missing_archetype_and_create_instances(
     assert undo.status_code == 200, undo.text
     assert client.get(f"/api/worlds/{wid}/instances").json() == []
     assert client.get(f"/api/worlds/{wid}/relationships").json() == []
+
+
+def test_geography_activate_chunks_and_paint_terrain_with_undo(tmp_path: Path) -> None:
+    fake_llm_output = {
+        "summary": "Expand west across the river into chunk (-1, 0) with gentle rising hills.",
+        "changes": [
+            {
+                "ref": None,
+                "summary": "Activate western valley chunk (-1, 0)",
+                "command_type": "ActivateChunks",
+                "payload": {"chunks": [[-1, 0]]},
+            },
+            {
+                "ref": None,
+                "summary": "Sculpt gentle west-bank riverside terrain rising westward",
+                "command_type": "PaintTerrainRegion",
+                "payload": {
+                    "layer_id": "elevation",
+                    "chunks": [[-1, 0]],
+                    "base_elevation_m": 14.0,
+                    "reference_x_m": 0.0,
+                    "reference_y_m": 128.0,
+                    "slope_x_m_per_100m": -12.0,
+                    "hill_amplitude_m": 3.0,
+                    "only_unknown": True,
+                },
+            },
+        ],
+        "assumptions": ["Matched riverside elevation (~14 m) along x=0 and rose gently westward."],
+        "questions": [],
+        "limitations": [],
+    }
+
+    provider = FakeLLMProvider(fake_llm_output)
+    app = create_app(tmp_path / "ws.sqlite3", llm_provider=provider)
+    client = TestClient(app)
+    wid = _seed_pastoral_world(client)
+    # Create elevation layer
+    r = client.post(
+        f"/api/worlds/{wid}/spatial/layers",
+        json={"layer_id": "elevation", "name": "Elevation", "cell_size_m": 16.0, "si_unit": "m"},
+    )
+    assert r.status_code == 201, r.text
+
+    interp = client.post(
+        f"/api/worlds/{wid}/assistant/interpret",
+        json={
+            "domain": "geography",
+            "description": "Expand the valley west of the river with gentle rolling hills.",
+        },
+    )
+    assert interp.status_code == 200, interp.text
+    prop = interp.json()
+    assert prop["validation_issues"] == []
+    assert prop["changes"][1]["preview_kind"] == "terrain"
+    assert prop["changes"][1]["spatial_preview"]["geometry_type"] == "Polygon"
+
+    applied = client.post(
+        f"/api/worlds/{wid}/assistant/apply",
+        json={
+            "domain": "geography",
+            "description": "Expand the valley west of the river with gentle rolling hills.",
+            "label": "Expand west valley",
+            "summary": prop["summary"],
+            "assumptions": prop["assumptions"],
+            "changes": prop["changes"],
+        },
+    )
+    assert applied.status_code == 200, applied.text
+
+    chunks = client.get(f"/api/worlds/{wid}/spatial/chunks").json()["active_chunks"]
+    assert [-1, 0] in chunks
+    elev_chunks = client.get(f"/api/worlds/{wid}/spatial/layers/elevation/chunks").json()["chunks"]
+    assert any(c["cx"] == -1 and c["cy"] == 0 for c in elev_chunks)
+    notes = client.get(f"/api/worlds/{wid}/notes").json()
+    assert any("domain:geography" in n["tags"] for n in notes)
+
+    # Single-click Undo reverts both the terrain patch and chunk activation
+    undo = client.post(f"/api/worlds/{wid}/history/undo")
+    assert undo.status_code == 200, undo.text
+    elev_after_undo = client.get(
+        f"/api/worlds/{wid}/spatial/layers/elevation/chunks"
+    ).json()["chunks"]
+    assert not any(c["cx"] == -1 and c["cy"] == 0 for c in elev_after_undo)

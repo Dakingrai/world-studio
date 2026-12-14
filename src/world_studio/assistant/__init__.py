@@ -6,6 +6,7 @@ from world_studio.assistant.interpreter import (
 )
 from world_studio.assistant.models import (
     ApplyEcologyProposalRequest,
+    AssistantDomain,
     AssistantStatus,
     ClarificationAnswer,
     ClarificationQuestion,
@@ -16,9 +17,11 @@ from world_studio.assistant.models import (
     ValidationIssue,
 )
 from world_studio.assistant.provider import LLMProvider, OpenAICompatibleProvider
+from world_studio.assistant.terrain_synth import synthesize_terrain_patch_payload
 
 __all__ = [
     "ApplyEcologyProposalRequest",
+    "AssistantDomain",
     "AssistantStatus",
     "ClarificationAnswer",
     "ClarificationQuestion",
@@ -30,5 +33,6 @@ __all__ = [
     "ProposedChange",
     "SpatialContextInput",
     "ValidationIssue",
+    "synthesize_terrain_patch_payload",
     "validate_ecology_changes",
 ]

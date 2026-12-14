@@ -20,6 +20,7 @@ from world_studio.assistant import (
     InterpretEcologyRequest,
     LLMProvider,
     OpenAICompatibleProvider,
+    synthesize_terrain_patch_payload,
     validate_ecology_changes,
 )
 from world_studio.core.commands.bus import CommandBus
@@ -1160,6 +1161,9 @@ def create_app(
         # Register any newly proposed archetypes first (immutable schema records)
         registered_archetypes: list[dict[str, Any]] = []
         steps: list[BatchStepInput] = []
+        extra_active_chunks: set[tuple[int, int]] = set()
+        touched_terrain = False
+
         for ch in body.changes:
             if ch.command_type == "RegisterArchetype":
                 try:
@@ -1174,6 +1178,30 @@ def create_app(
                 except DuplicateArchetypeVersionError:
                     # Identical schema already registered — safe to continue
                     pass
+            elif ch.command_type == "ActivateChunks":
+                touched_terrain = True
+                raw_chunks = ch.payload.get("chunks") or []
+                for c in raw_chunks:
+                    extra_active_chunks.add((int(c[0]), int(c[1])))
+                steps.append(
+                    BatchStepInput(
+                        ref=ch.ref,
+                        command_type="ActivateChunks",
+                        payload=dict(ch.payload),
+                    )
+                )
+            elif ch.command_type == "PaintTerrainRegion":
+                touched_terrain = True
+                patch_payload = synthesize_terrain_patch_payload(
+                    repo, world_id, ch.payload, extra_active_chunks=extra_active_chunks
+                )
+                steps.append(
+                    BatchStepInput(
+                        ref=ch.ref,
+                        command_type="RasterPatch",
+                        payload=patch_payload,
+                    )
+                )
             else:
                 steps.append(
                     BatchStepInput(
@@ -1183,16 +1211,19 @@ def create_app(
                     )
                 )
 
-        # Persist the updated Ecology description note atomically if provided
+        domain_tag = f"domain:{body.domain}"
+        domain_title = body.domain.capitalize()
+
+        # Persist the updated domain description note atomically if provided
         if body.description is not None and body.description.strip():
             steps.append(
                 BatchStepInput(
                     command_type="UpsertNote",
                     payload={
                         "note_id": body.description_note_id,
-                        "title": "Ecology Description",
+                        "title": f"{domain_title} Description",
                         "body_md": body.description,
-                        "tags": ["domain:ecology", "world-description"],
+                        "tags": [domain_tag, "world-description"],
                         "attachments": [{"target_kind": "world", "target_id": world_id}],
                     },
                 )
@@ -1206,9 +1237,9 @@ def create_app(
                 BatchStepInput(
                     command_type="UpsertNote",
                     payload={
-                        "title": f"Ecology Assumptions — {body.label}",
+                        "title": f"{domain_title} Assumptions — {body.label}",
                         "body_md": f"{summary_block}### AI Assumptions\n{assumption_lines}",
-                        "tags": ["domain:ecology", "ai-assumptions"],
+                        "tags": [domain_tag, "ai-assumptions"],
                         "attachments": [{"target_kind": "world", "target_id": world_id}],
                     },
                 )
@@ -1225,10 +1256,12 @@ def create_app(
         res = bus.execute(
             ExecuteCommandBatchCommand(
                 world_id=world_id,
-                label=body.label or "Apply Ecology interpretation",
+                label=body.label or f"Apply {domain_title} interpretation",
                 steps=steps,
             )
         )
+        if touched_terrain:
+            runner.recalculate(world_id, only_dirty=True)
         out = res.model_dump(mode="json")
         if registered_archetypes:
             out["data"]["registered_archetypes"] = registered_archetypes

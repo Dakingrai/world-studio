@@ -8,11 +8,13 @@ from pydantic import ValidationError as PydanticValidationError
 
 from world_studio.core.commands.bus import CommandBus, HandlerContext, HandlerOutput
 from world_studio.core.commands.models import (
+    ActivateChunksCommand,
     BaseCommand,
     CreateDefinitionCommand,
     CreateInstanceCommand,
     CreateRelationshipCommand,
     ExecuteCommandBatchCommand,
+    RasterPatchCommand,
     UpdateDefinitionCommand,
     UpdateInstanceCommand,
     UpsertNoteCommand,
@@ -26,6 +28,8 @@ _STEP_COMMAND_MODELS: dict[str, type[BaseCommand]] = {
     "UpdateInstance": UpdateInstanceCommand,
     "CreateRelationship": CreateRelationshipCommand,
     "UpsertNote": UpsertNoteCommand,
+    "ActivateChunks": ActivateChunksCommand,
+    "RasterPatch": RasterPatchCommand,
 }
 
 _REF_PREFIX = "$ref:"

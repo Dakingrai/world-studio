@@ -446,6 +446,8 @@ class BatchStepInput(BaseModel):
         "UpdateInstance",
         "CreateRelationship",
         "UpsertNote",
+        "ActivateChunks",
+        "RasterPatch",
     ]
     payload: dict[str, Any] = Field(default_factory=dict)
 

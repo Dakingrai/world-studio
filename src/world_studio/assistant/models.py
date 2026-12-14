@@ -8,8 +8,12 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from world_studio.core.types import PlanarGeometry
 
+AssistantDomain = Literal["ecology", "geography"]
+
 AllowedProposalCommandType = Literal[
     "RegisterArchetype",
+    "ActivateChunks",
+    "PaintTerrainRegion",
     "CreateDefinition",
     "UpdateDefinition",
     "CreateInstance",
@@ -17,7 +21,9 @@ AllowedProposalCommandType = Literal[
     "CreateRelationship",
 ]
 
-PreviewVisualKind = Literal["pasture", "livestock", "shelter", "plant", "water", "other"]
+PreviewVisualKind = Literal[
+    "pasture", "livestock", "shelter", "plant", "water", "terrain", "other"
+]
 
 
 class AssistantStatus(BaseModel):
@@ -48,6 +54,7 @@ class ClarificationAnswer(BaseModel):
 class InterpretEcologyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    domain: AssistantDomain = "ecology"
     description: str = Field(min_length=1)
     model: str | None = None
     spatial_context: SpatialContextInput | None = None
@@ -100,6 +107,7 @@ class EcologyProposal(BaseModel):
 class ApplyEcologyProposalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
+    domain: AssistantDomain = "ecology"
     description: str | None = None
     description_note_id: str | None = None
     label: str = "Apply Ecology interpretation"

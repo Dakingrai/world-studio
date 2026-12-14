@@ -19,8 +19,9 @@ from world_studio.assistant.models import (
     ValidationIssue,
 )
 from world_studio.assistant.provider import LLMProvider
+from world_studio.assistant.terrain_synth import synthesize_terrain_patch_payload
 from world_studio.core.errors import NotFoundError, ValidationError
-from world_studio.core.types import PlanarGeometry
+from world_studio.core.types import GeometryType, PlanarGeometry
 from world_studio.persistence.queries import ReadRepository
 from world_studio.schemas_entities.archetype_loader import parse_archetype_yaml
 from world_studio.schemas_entities.models import ArchetypeKind, RegisteredArchetype
@@ -153,7 +154,35 @@ RESPONSE JSON SCHEMA:
 """
 
 
+_GEOGRAPHY_EXTRA_INSTRUCTIONS = """
+GEOGRAPHY-SPECIFIC CAPABILITIES:
+In addition to entity/relationship commands, in Geography you may also propose:
+- "ActivateChunks": payload has {"chunks": [[cx, cy], ...]} to expand the map into new 256m x 256m chunks
+  (negative coordinates like [-1, 0], [-1, -1], [0, -1] are valid!).
+- "PaintTerrainRegion": payload paints smooth, natural elevation onto active chunks (including newly
+  activated chunks from an earlier ActivateChunks step in the same proposal!):
+  {
+    "layer_id": "elevation",
+    "chunks": [[cx, cy], ...],             // OR explicit min_x, max_x, min_y, max_y in meters
+    "base_elevation_m": 15.0,              // elevation in meters at (reference_x_m, reference_y_m)
+    "reference_x_m": 0.0,                  // anchor coordinate for slope (e.g. riverbank x=0)
+    "reference_y_m": 128.0,
+    "slope_x_m_per_100m": -12.0,           // negative rises westward (-x); positive rises eastward (+x)
+    "slope_y_m_per_100m": 0.0,             // positive rises northward (+y)
+    "hill_amplitude_m": 4.0,               // optional gentle rolling hills amplitude in meters
+    "hill_wavelength_m": 140.0,            // optional hill wavelength in meters
+    "only_unknown": true                   // true preserves existing sculpted terrain; set false only if author explicitly asks to reshape existing ground
+  }
+Look at world.unpainted_active_chunks and world.elevation_summary in world_context:
+- If the author asks to fill in or sculpt unpainted active chunks (like [-1, 0]), use PaintTerrainRegion
+  with base_elevation_m matching the adjacent riverside elevation so there is no cliff at the border!
+- For rivers, reuse existing `river_reach` (LineString). For bridges, use `bridge` (LineString, material: "wood" or "stone").
+"""
+
+
 def _classify_preview_kind(change: ProposedChange) -> PreviewVisualKind:
+    if change.command_type in ("ActivateChunks", "PaintTerrainRegion"):
+        return "terrain"
     blob = " ".join(
         str(x)
         for x in (
@@ -176,7 +205,50 @@ def _classify_preview_kind(change: ProposedChange) -> PreviewVisualKind:
     return "other"
 
 
-def _extract_preview_geometry(payload: dict[str, Any]) -> PlanarGeometry | None:
+def _extract_preview_geometry(
+    change: ProposedChange, chunk_size_m: float
+) -> PlanarGeometry | None:
+    payload = change.payload
+    if change.command_type == "ActivateChunks":
+        raw_chunks = payload.get("chunks")
+        if isinstance(raw_chunks, list) and raw_chunks:
+            try:
+                cxs = [int(c[0]) for c in raw_chunks]
+                cys = [int(c[1]) for c in raw_chunks]
+                x0, x1 = min(cxs) * chunk_size_m, (max(cxs) + 1) * chunk_size_m
+                y0, y1 = min(cys) * chunk_size_m, (max(cys) + 1) * chunk_size_m
+                return PlanarGeometry(
+                    geometry_type=GeometryType.POLYGON,
+                    coordinates=[[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+                    min_x=x0,
+                    min_y=y0,
+                    max_x=x1,
+                    max_y=y1,
+                )
+            except (TypeError, ValueError, IndexError):
+                return None
+    if change.command_type == "PaintTerrainRegion":
+        raw_chunks = payload.get("chunks")
+        try:
+            if isinstance(raw_chunks, list) and raw_chunks:
+                cxs = [int(c[0]) for c in raw_chunks]
+                cys = [int(c[1]) for c in raw_chunks]
+                x0, x1 = min(cxs) * chunk_size_m, (max(cxs) + 1) * chunk_size_m
+                y0, y1 = min(cys) * chunk_size_m, (max(cys) + 1) * chunk_size_m
+            else:
+                x0, x1 = float(payload["min_x"]), float(payload["max_x"])
+                y0, y1 = float(payload["min_y"]), float(payload["max_y"])
+            if x0 < x1 and y0 < y1:
+                return PlanarGeometry(
+                    geometry_type=GeometryType.POLYGON,
+                    coordinates=[[[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]],
+                    min_x=x0,
+                    min_y=y0,
+                    max_x=x1,
+                    max_y=y1,
+                )
+        except (KeyError, TypeError, ValueError, IndexError):
+            return None
     raw = payload.get("geometry")
     if not isinstance(raw, dict):
         return None
@@ -249,10 +321,44 @@ def validate_ecology_changes(
     # Track virtual IDs introduced by earlier steps in the batch ($ref:...)
     ref_kinds: dict[str, str] = {}
     ref_def_archetypes: dict[str, RegisteredArchetype] = {}
+    extra_active_chunks: set[tuple[int, int]] = set()
 
     for idx, ch in enumerate(changes):
         p = ch.payload
-        if ch.command_type == "RegisterArchetype":
+        if ch.command_type == "ActivateChunks":
+            raw_chunks = p.get("chunks")
+            if not isinstance(raw_chunks, list) or not raw_chunks:
+                issues.append(
+                    ValidationIssue(
+                        step_index=idx, message="ActivateChunks requires a non-empty chunks list"
+                    )
+                )
+                continue
+            for item in raw_chunks:
+                if (
+                    not isinstance(item, (list, tuple))
+                    or len(item) != 2
+                    or isinstance(item[0], bool)
+                    or isinstance(item[1], bool)
+                ):
+                    issues.append(
+                        ValidationIssue(
+                            step_index=idx,
+                            message=f"Invalid chunk coordinate {item!r} in ActivateChunks",
+                        )
+                    )
+                    break
+                extra_active_chunks.add((int(item[0]), int(item[1])))
+
+        elif ch.command_type == "PaintTerrainRegion":
+            try:
+                synthesize_terrain_patch_payload(
+                    repo, world_id, p, extra_active_chunks=extra_active_chunks
+                )
+            except (NotFoundError, ValidationError, KeyError, TypeError, ValueError) as exc:
+                issues.append(ValidationIssue(step_index=idx, message=str(exc)))
+
+        elif ch.command_type == "RegisterArchetype":
             yaml_content = _normalize_archetype_yaml(str(p.get("yaml_content") or "").strip())
             if not yaml_content:
                 issues.append(
@@ -499,11 +605,12 @@ class EcologyInterpreter:
     def interpret(
         self, repo: ReadRepository, world_id: str, req: InterpretEcologyRequest
     ) -> EcologyProposal:
+        world = repo.get_world(world_id)
         undo_state = repo.get_undo_state(world_id)
-        context = build_ecology_context(repo, world_id)
+        context = build_ecology_context(repo, world_id, domain=req.domain)
 
         user_payload: dict[str, Any] = {
-            "domain": "ecology",
+            "domain": req.domain,
             "author_description": req.description.strip(),
             "world_context": context,
         }
@@ -518,8 +625,14 @@ class EcologyInterpreter:
         if req.previous_proposal_summary:
             user_payload["previous_proposal_summary"] = req.previous_proposal_summary.strip()
 
+        sys_prompt = (
+            f"{_SYSTEM_PROMPT}\n{_GEOGRAPHY_EXTRA_INSTRUCTIONS}"
+            if req.domain == "geography"
+            else _SYSTEM_PROMPT
+        )
+
         raw = self._provider.complete_json(
-            system_prompt=_SYSTEM_PROMPT,
+            system_prompt=sys_prompt,
             user_prompt=json.dumps(user_payload, ensure_ascii=False),
             model=req.model,
         )
@@ -557,7 +670,7 @@ class EcologyInterpreter:
                 )
                 continue
 
-            geom = _extract_preview_geometry(base_change.payload)
+            geom = _extract_preview_geometry(base_change, world.chunk_size_m)
             preview_label = (
                 str(base_change.payload.get("name"))
                 if base_change.payload.get("name")

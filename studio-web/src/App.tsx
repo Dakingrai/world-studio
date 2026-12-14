@@ -30,6 +30,7 @@ import { CatalogWorkspace } from "./workspaces/CatalogWorkspace";
 import { EcologyWorkspace } from "./workspaces/EcologyWorkspace";
 import { EntitiesWorkspace } from "./workspaces/EntitiesWorkspace";
 import { EnvironmentOverview } from "./workspaces/EnvironmentOverview";
+import { GeographyDescriptionView } from "./workspaces/GeographyDescriptionView";
 import { HistoryWorkspace } from "./workspaces/HistoryWorkspace";
 import { NotesWorkspace } from "./workspaces/NotesWorkspace";
 import { RulesWorkspace } from "./workspaces/RulesWorkspace";
@@ -75,6 +76,7 @@ export const App: React.FC = () => {
   });
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [studioSection, setStudioSection] = useState<StudioSection>("environment");
+  const [geographyMode, setGeographyMode] = useState<"description" | "map_tools">("description");
   const setActiveTab = useCallback((tab: StudioTab) => {
     if (tab === "explore3d") {
       setAppSurface("world");
@@ -890,17 +892,68 @@ export const App: React.FC = () => {
               archetypes={archetypes}
               singletons={singletons}
               instances={instances}
-              onOpenGeography={() => setStudioSection("geography")}
+              onOpenGeography={() => {
+                setGeographyMode("map_tools");
+                setStudioSection("geography");
+              }}
               onOpenFundamentals={() => {
+                setGeographyMode("map_tools");
                 setStudioSection("geography");
                 setShowFundamentals(true);
               }}
             />
           )}
 
-          {/* GEOGRAPHY (2D Planar Spatial Workspace) */}
-          {studioSection === "geography" && (
-            <div className="workspace-body" data-testid="world-workspace">
+          {/* GEOGRAPHY (Text-First Description + 2D Planar Spatial Map & Tools) */}
+          {studioSection === "geography" && activeWorld && (
+            <div style={{ display: "flex", flexDirection: "column", height: "100%", overflow: "hidden" }}>
+              <div className="ecology-header-bar" data-testid="geography-header">
+                <div>
+                  <h1 className="studio-page-title" style={{ margin: 0, fontSize: 22 }}>
+                    Geography
+                  </h1>
+                  <p className="muted" style={{ margin: "2px 0 0", fontSize: 13 }}>
+                    Describe terrain, hills, rivers, bridges, and map expansions in {activeWorld.name}, or edit directly on the 2D map.
+                  </p>
+                </div>
+                <div className="ecology-mode-tabs" role="tablist" aria-label="Geography view mode">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={geographyMode === "description"}
+                    data-testid="geography-tab-description"
+                    className={`ecology-mode-btn ${geographyMode === "description" ? "active" : ""}`}
+                    onClick={() => setGeographyMode("description")}
+                  >
+                    Description
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={geographyMode === "map_tools"}
+                    data-testid="geography-tab-map"
+                    className={`ecology-mode-btn ${geographyMode === "map_tools" ? "active" : ""}`}
+                    onClick={() => setGeographyMode("map_tools")}
+                  >
+                    Map &amp; Tools
+                  </button>
+                </div>
+              </div>
+
+              {geographyMode === "description" ? (
+                <GeographyDescriptionView
+                  world={activeWorld}
+                  activeChunks={activeChunks}
+                  layers={layers}
+                  instances={instances}
+                  notes={notes}
+                  warnings={warnings}
+                  onRefresh={refreshActive}
+                  onEnterWorld3D={() => setAppSurface("world")}
+                  onOpenMapTools={() => setGeographyMode("map_tools")}
+                />
+              ) : (
+            <div className="workspace-body" style={{ flex: 1, minHeight: 0 }} data-testid="world-workspace">
           <aside className="sidebar">
             {errorBanner && <div className="error-banner">{errorBanner}</div>}
 
@@ -1956,6 +2009,8 @@ export const App: React.FC = () => {
             )}
           </aside>
         </div>
+              )}
+            </div>
       )}
 
       {/* ECOLOGY (Text-First, AI-Assisted Vertical Slice with Level 3 Technical Details) */}
@@ -1976,6 +2031,7 @@ export const App: React.FC = () => {
           onEnterWorld3D={() => setAppSurface("world")}
           onJumpToMap={(xM, yM) => {
             setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+            setGeographyMode("map_tools");
             setStudioSection("geography");
             void handleInspectPoint(xM, yM);
           }}
@@ -2033,6 +2089,7 @@ export const App: React.FC = () => {
           onRefresh={refreshActive}
           onJumpToMap={(xM, yM) => {
             setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+            setGeographyMode("map_tools");
             setStudioSection("geography");
             void handleInspectPoint(xM, yM);
           }}
