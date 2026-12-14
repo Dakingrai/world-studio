@@ -1066,6 +1066,25 @@ def create_app(
             "created_at": s.created_at,
         }
 
+    @app.get("/api/worlds/{world_id}/snapshots/{snapshot_id}/state")
+    def get_snapshot_readonly_state(world_id: str, snapshot_id: str) -> dict[str, Any]:
+        raw = runner.get_readonly_snapshot_state(world_id, snapshot_id)
+        encoded_layers = [
+            {
+                "layer": entry["layer"],
+                "chunks": [
+                    {
+                        "cx": int(ch["cx"]),
+                        "cy": int(ch["cy"]),
+                        "wsr1_b64": base64.b64encode(ch["wsr1_bytes"]).decode("ascii"),
+                    }
+                    for ch in entry["chunks"]
+                ],
+            }
+            for entry in raw["layers"]
+        ]
+        return {**raw, "layers": encoded_layers}
+
     @app.post("/api/worlds/{world_id}/snapshots/{snapshot_id}/restore")
     def restore_snapshot(world_id: str, snapshot_id: str) -> dict[str, Any]:
         res = bus.execute(RestoreSnapshotCommand(world_id=world_id, snapshot_id=snapshot_id))

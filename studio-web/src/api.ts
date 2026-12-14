@@ -241,6 +241,22 @@ export interface SnapshotSummary {
   created_at: string;
 }
 
+export interface SnapshotWorldState {
+  snapshot: SnapshotSummary;
+  clock: WorldClockState;
+  calendar: CalendarReadout;
+  active_chunks: Array<[number, number]>;
+  archetypes: RegisteredArchetype[];
+  definitions: DefinitionRecord[];
+  singletons: InstanceRecord[];
+  instances: InstanceRecord[];
+  relationships: RelationshipRecord[];
+  layers: Array<{
+    layer: RasterLayerRecord;
+    chunks: Array<{ cx: number; cy: number; wsr1_b64: string }>;
+  }>;
+}
+
 export interface RuleConfigRecord {
   world_id: string;
   rule_id: string;
@@ -739,6 +755,8 @@ export const api = {
 
   listSnapshots: (worldId: string) =>
     requestJson<SnapshotSummary[]>(`/api/worlds/${worldId}/snapshots`),
+  getSnapshotState: (worldId: string, snapshotId: string) =>
+    requestJson<SnapshotWorldState>(`/api/worlds/${worldId}/snapshots/${snapshotId}/state`),
   createSnapshot: (worldId: string, payload: { label: string; description?: string }) =>
     requestJson<SnapshotSummary>(`/api/worlds/${worldId}/snapshots`, {
       method: "POST",

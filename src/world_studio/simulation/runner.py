@@ -6,6 +6,8 @@ import hashlib
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import numpy as np
+
 from world_studio.core.clock import (
     WorldClockState,
     derive_seasons_from_astronomy,
@@ -25,12 +27,16 @@ from world_studio.core.commands.models import (
     StatefulRuleWarningBatch,
 )
 from world_studio.core.errors import NotFoundError, ValidationError
-from world_studio.core.types import EpistemicState, canonical_json_bytes
+from world_studio.core.types import EpistemicState, ProvenanceValue, canonical_json_bytes
 from world_studio.persistence.queries import ReadRepository
 from world_studio.schemas_entities.models import (
     DefinitionRecord,
     EventRecord,
+    InstanceRecord,
+    RasterLayerRecord,
     RegisteredArchetype,
+    RelationshipRecord,
+    RuleConfigRecord,
     RuleExecutionSnapshot,
     RuleParameterValue,
 )
@@ -55,7 +61,15 @@ from world_studio.simulation.proposals import ProposalValidator
 from world_studio.simulation.registry import RuleRegistry
 from world_studio.simulation.rules._shared import list_archetypes_with_role
 from world_studio.spatial.coords import BBox, chunk_bounds
-from world_studio.spatial.raster import RasterTile, compress_wsr1, encode_wsr1, wsr1_sha256
+from world_studio.spatial.geometry import geometry_bbox
+from world_studio.spatial.raster import (
+    RasterTile,
+    compress_wsr1,
+    decode_wsr1,
+    decompress_wsr1,
+    encode_wsr1,
+    wsr1_sha256,
+)
 
 
 @dataclass(frozen=True)
@@ -1458,3 +1472,328 @@ class SimulationRunner:
                 "eco.plant_instance_check (consistency_warning:plant_habitat)",
             ],
         )
+
+    def get_readonly_snapshot_state(self, world_id: str, snapshot_id: str) -> dict[str, Any]:
+        """Reconstruct a complete read-only historical world state (entities, clock, calendar, and
+        effective rasters) from a stored snapshot bundle without mutating any SQLite table (ADR-006).
+        """
+        with self._repo.snapshot_session() as repo:
+            world = repo.get_world(world_id)
+            snap = repo.get_snapshot(world_id, snapshot_id)
+            bundle = snap.state_bundle
+
+            snap_clock = WorldClockState.model_validate(bundle["clock"])
+            archetypes = [
+                a for a in repo.list_archetypes(world_id) if a.registered_event_seq <= snap.event_seq
+            ]
+            archs_by_ver = {(a.archetype_id, a.archetype_version): a for a in archetypes}
+
+            status_map = {
+                (str(s["definition_id"]), int(s["definition_version"])): s
+                for s in bundle.get("definition_statuses", [])
+            }
+            definitions: list[DefinitionRecord] = []
+            for d in repo.list_definitions(world_id, include_archived=True, include_retracted=True):
+                st = status_map.get((d.definition_id, d.definition_version))
+                if st is not None and not bool(st["is_retracted"]):
+                    definitions.append(d)
+
+            all_instances = [
+                InstanceRecord.model_validate(i)
+                for i in bundle.get("instances", [])
+                if not bool(i["is_deleted"])
+            ]
+            singletons = [i for i in all_instances if i.is_singleton]
+            non_singletons = [i for i in all_instances if not i.is_singleton]
+            relationships = [
+                RelationshipRecord.model_validate(r)
+                for r in bundle.get("relationships", [])
+                if not bool(r["is_deleted"])
+            ]
+            rule_configs = {
+                str(rc["rule_id"]): RuleConfigRecord.model_validate(
+                    {"world_id": world_id, **rc} if "world_id" not in rc else rc
+                )
+                for rc in bundle.get("rule_configs", [])
+            }
+            active_chunks = sorted(
+                (int(c["cx"]), int(c["cy"])) for c in bundle.get("active_chunks", [])
+            )
+            layers_by_id: dict[str, RasterLayerRecord] = {
+                str(ly["layer_id"]): RasterLayerRecord.model_validate(ly)
+                for ly in bundle.get("raster_layers", [])
+            }
+
+            # Resolve calendar readout purely from snapshot singletons
+            day_len_pv: ProvenanceValue | None = None
+            days_yr_pv: ProvenanceValue | None = None
+            seasons_pv: ProvenanceValue | None = None
+            for sing in sorted(singletons, key=lambda s: s.archetype_id):
+                s_arch = archs_by_ver.get((sing.archetype_id, sing.archetype_version))
+                if s_arch is None:
+                    continue
+                for f in s_arch.spec.instance_fields:
+                    pv = sing.properties.get(f.name)
+                    if pv is None:
+                        continue
+                    if f.semantics == FieldSemantic.DAY_LENGTH and day_len_pv is None:
+                        day_len_pv = pv
+                    elif f.semantics == FieldSemantic.DAYS_PER_YEAR and days_yr_pv is None:
+                        days_yr_pv = pv
+                    elif f.semantics == FieldSemantic.SEASONS and seasons_pv is None:
+                        seasons_pv = pv
+
+            snap_cal = resolve_calendar_readout(
+                snap_clock,
+                day_length_pv=day_len_pv,
+                days_per_year_pv=days_yr_pv,
+                seasons_pv=seasons_pv,
+            )
+
+            # Decode immutable content-addressed raster blobs referenced by the snapshot
+            plane_tiles: dict[tuple[str, str, int, int], RasterTile] = {}
+            for ref in bundle.get("raster_chunk_refs", []):
+                blob = repo.get_raster_blob(str(ref["blob_sha256"]))
+                tile = decode_wsr1(decompress_wsr1(blob["data"]))
+                plane_tiles[
+                    (str(ref["layer_id"]), str(ref["plane"]), int(ref["cx"]), int(ref["cy"]))
+                ] = tile
+
+            derived_tiles: dict[tuple[str, int, int], RasterTile] = {}
+
+            class _SnapshotReadView(ReadRepository):
+                def list_active_chunks(self, _wid: str) -> list[tuple[int, int]]:
+                    return list(active_chunks)
+
+                def list_raster_layers(self, _wid: str) -> list[RasterLayerRecord]:
+                    return [layers_by_id[k] for k in sorted(layers_by_id)]
+
+                def list_archetypes(self, _wid: str) -> list[RegisteredArchetype]:
+                    return list(archetypes)
+
+                def get_archetype(
+                    self, _wid: str, arch_id: str, arch_ver: int | None = None
+                ) -> RegisteredArchetype:
+                    if arch_ver is not None:
+                        found = archs_by_ver.get((arch_id, arch_ver))
+                        if found is not None:
+                            return found
+                    matches = [a for a in archetypes if a.archetype_id == arch_id]
+                    if not matches:
+                        raise NotFoundError(f"Archetype '{arch_id}' not found in snapshot")
+                    return max(matches, key=lambda a: a.archetype_version)
+
+                def list_definitions(
+                    self,
+                    _wid: str,
+                    *,
+                    archetype_id: str | None = None,
+                    include_archived: bool = False,
+                    include_retracted: bool = False,
+                ) -> list[DefinitionRecord]:
+                    out: list[DefinitionRecord] = []
+                    for d in definitions:
+                        if archetype_id is not None and d.archetype_id != archetype_id:
+                            continue
+                        st = status_map.get((d.definition_id, d.definition_version))
+                        is_arch = bool(st["is_archived"]) if st is not None else False
+                        if not include_archived and is_arch:
+                            continue
+                        out.append(d)
+                    return out
+
+                def list_instances(
+                    self,
+                    _wid: str,
+                    *,
+                    archetype_id: str | None = None,
+                    definition_id: str | None = None,
+                    definition_version: int | None = None,
+                    only_singletons: bool | None = None,
+                    include_deleted: bool = False,
+                ) -> list[InstanceRecord]:
+                    src = (
+                        singletons
+                        if only_singletons is True
+                        else (non_singletons if only_singletons is False else all_instances)
+                    )
+                    return [
+                        i
+                        for i in src
+                        if (archetype_id is None or i.archetype_id == archetype_id)
+                        and (definition_id is None or i.definition_id == definition_id)
+                        and (
+                            definition_version is None
+                            or i.definition_version == definition_version
+                        )
+                    ]
+
+                def list_relationships(
+                    self,
+                    _wid: str,
+                    *,
+                    rel_type: str | None = None,
+                    endpoint_id: str | None = None,
+                    include_deleted: bool = False,
+                ) -> list[RelationshipRecord]:
+                    return [
+                        r
+                        for r in relationships
+                        if (rel_type is None or r.rel_type == rel_type)
+                        and (
+                            endpoint_id is None
+                            or r.source_id == endpoint_id
+                            or r.target_id == endpoint_id
+                        )
+                    ]
+
+                def list_rule_configs(self, _wid: str) -> list[RuleConfigRecord]:
+                    return [rule_configs[k] for k in sorted(rule_configs)]
+
+                def get_raster_chunk_tile(
+                    self, _wid: str, lid: str, plane: str, cx: int, cy: int
+                ) -> RasterTile | None:
+                    return plane_tiles.get((lid, plane, cx, cy))
+
+                def get_derived_cache_tile(
+                    self, _wid: str, lid: str, cx: int, cy: int
+                ) -> RasterTile | None:
+                    return derived_tiles.get((lid, cx, cy))
+
+                def query_instances_in_bbox(
+                    self,
+                    _wid: str,
+                    bbox: BBox,
+                    *,
+                    archetype_id: str | None = None,
+                ) -> list[InstanceRecord]:
+                    hits: list[InstanceRecord] = []
+                    for inst in non_singletons:
+                        if (
+                            (archetype_id is None or inst.archetype_id == archetype_id)
+                            and inst.geometry is not None
+                            and geometry_bbox(inst.geometry).intersects(bbox)
+                        ):
+                            hits.append(inst)
+                    return hits
+
+            # Recompute stateless derived rasters in-memory at the snapshot's historical clock & entities
+            if active_chunks:
+                snap_view = _SnapshotReadView(repo._db)
+                for rid in self._dag.topological_order():
+                    plugin = self._registry.get(rid)
+                    if plugin.metadata.update_mode != UpdateMode.STATELESS_DERIVED:
+                        continue
+                    if not any(
+                        o.kind in ("raster_layer", "raster_layer_prefix")
+                        for o in plugin.metadata.outputs
+                    ):
+                        continue
+                    rc = rule_configs.get(rid)
+                    if rc is not None and not rc.enabled:
+                        continue
+                    raw_params = dict(rc.parameters) if rc is not None else None
+                    ctx = RuleReadContext(
+                        repo=snap_view,
+                        world=world,
+                        clock=snap_clock,
+                        rule_id=rid,
+                        rule_version=plugin.metadata.version,
+                        parameters=plugin.resolve_parameters(raw_params),
+                        effective_halo_meters=plugin.effective_halo_meters(raw_params),
+                    )
+                    res = plugin.evaluate(ctx, target_chunks=active_chunks)
+                    for dl in res.derived_layers:
+                        if dl.layer_id not in layers_by_id:
+                            layers_by_id[dl.layer_id] = RasterLayerRecord(
+                                world_id=world_id,
+                                layer_id=dl.layer_id,
+                                name=dl.name,
+                                kind="derived",
+                                cell_size_m=dl.cell_size_m,
+                                si_unit=dl.si_unit,
+                                value_min=dl.value_min,
+                                value_max=dl.value_max,
+                                producing_rule_id=rid,
+                                producing_rule_version=plugin.metadata.version,
+                                target_definition_id=dl.target_definition_id,
+                                target_definition_version=dl.target_definition_version,
+                                created_event_seq=snap.event_seq,
+                            )
+                    for cr in res.chunk_results:
+                        derived_tiles[(cr.layer_id, cr.cx, cr.cy)] = cr.tile
+
+            # Assemble effective WSR1 chunk payloads for each layer
+            layers_out: list[dict[str, Any]] = []
+            for lid in sorted(layers_by_id):
+                ly = layers_by_id[lid]
+                chunk_payloads: list[dict[str, Any]] = []
+                for cx, cy in active_chunks:
+                    eff_tile: RasterTile | None = None
+                    if ly.kind == "authored":
+                        eff_tile = plane_tiles.get((lid, "authored", cx, cy))
+                    else:
+                        der = derived_tiles.get((lid, cx, cy))
+                        pin = plane_tiles.get((lid, "pin_override", cx, cy))
+                        if der is not None and pin is None:
+                            eff_tile = der
+                        elif pin is not None and der is None:
+                            eff_tile = pin
+                        elif der is not None and pin is not None:
+                            vals = np.where(pin.valid, pin.values, der.values).astype(np.float32)
+                            eff_tile = RasterTile(values=vals, valid=der.valid | pin.valid)
+                    if eff_tile is not None and bool(np.any(eff_tile.valid)):
+                        chunk_payloads.append(
+                            {
+                                "cx": cx,
+                                "cy": cy,
+                                "wsr1_bytes": encode_wsr1(eff_tile),
+                            }
+                        )
+                layers_out.append(
+                    {
+                        "layer": ly.model_dump(mode="json"),
+                        "chunks": chunk_payloads,
+                    }
+                )
+
+            enriched_defs: list[dict[str, Any]] = []
+            for d in definitions:
+                st = status_map.get((d.definition_id, d.definition_version))
+                is_arch = bool(st["is_archived"]) if st is not None else False
+                bound_cnt = sum(
+                    1
+                    for i in non_singletons
+                    if i.definition_id == d.definition_id
+                    and i.definition_version == d.definition_version
+                )
+                enriched_defs.append(
+                    {
+                        **d.model_dump(mode="json"),
+                        "is_archived": is_arch,
+                        "bound_instance_count": bound_cnt,
+                    }
+                )
+
+            return {
+                "snapshot": {
+                    "snapshot_id": snap.snapshot_id,
+                    "label": snap.label,
+                    "description": snap.description,
+                    "event_seq": snap.event_seq,
+                    "world_tick": snap.world_tick,
+                    "is_auto": snap.is_auto,
+                    "season_key": snap.season_key,
+                    "canonical_root_sha256": snap.canonical_root_sha256,
+                    "created_at": snap.created_at,
+                },
+                "clock": snap_clock.model_dump(mode="json"),
+                "calendar": snap_cal.model_dump(mode="json"),
+                "active_chunks": [[cx, cy] for cx, cy in active_chunks],
+                "archetypes": [a.model_dump(mode="json") for a in archetypes],
+                "definitions": enriched_defs,
+                "singletons": [s.model_dump(mode="json") for s in singletons],
+                "instances": [i.model_dump(mode="json") for i in non_singletons],
+                "relationships": [r.model_dump(mode="json") for r in relationships],
+                "layers": layers_out,
+            }

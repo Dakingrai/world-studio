@@ -213,3 +213,4 @@ Every entity property and spatial value distinguishes six epistemic states:
 - [ADR-003: Aggregate Raster vs. Individual Instance Vegetation Coexistence (Design Doc Only — Deferred Past M3)](docs/decisions/ADR-003-aggregate-vs-instance-vegetation.md)
 - [ADR-004: Active World Clock, Multi-Rate Stateful Simulation, Action-Proposal Contract & Auto-Snapshot Retention](docs/decisions/ADR-004-stateful-clock-proposals-and-snapshot-retention.md)
 - [ADR-005: Constraint Taxonomy, Mechanisms Over Institutions & Minimal Milestone 3 Architecture](docs/decisions/ADR-005-constraint-taxonomy-and-mechanisms-not-institutions.md)
+- [ADR-006: Pluggable Read-Only 3D Client, Client-Side Visual Mapping & Two-Stage Delivery (M4a / M4b)](docs/decisions/ADR-006-pluggable-readonly-3d-client.md)

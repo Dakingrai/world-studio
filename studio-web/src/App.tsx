@@ -29,8 +29,16 @@ import { EntitiesWorkspace } from "./workspaces/EntitiesWorkspace";
 import { HistoryWorkspace } from "./workspaces/HistoryWorkspace";
 import { NotesWorkspace } from "./workspaces/NotesWorkspace";
 import { RulesWorkspace } from "./workspaces/RulesWorkspace";
+import { Explore3DWorkspace } from "./viewer3d/Explore3DWorkspace";
 
-export type StudioTab = "world" | "catalog" | "entities" | "rules" | "history" | "notes";
+export type StudioTab =
+  | "world"
+  | "explore3d"
+  | "catalog"
+  | "entities"
+  | "rules"
+  | "history"
+  | "notes";
 
 export const App: React.FC = () => {
   const [worlds, setWorlds] = useState<WorldRecord[]>([]);
@@ -557,7 +565,8 @@ export const App: React.FC = () => {
         <nav className="workspace-tabs" aria-label="Studio Workspaces">
           {(
             [
-              ["world", "World"],
+              ["world", "2D Map"],
+              ["explore3d", "3D View"],
               ["catalog", `Catalog (${definitions.length})`],
               ["entities", `Entities (${instances.length})`],
               ["rules", warnings.length > 0 ? `Rules (${warnings.length} ⚠)` : "Rules"],
@@ -1668,6 +1677,41 @@ export const App: React.FC = () => {
             )}
           </aside>
         </div>
+      )}
+
+      {/* 1B. M4a PLUGGABLE READ-ONLY 3D VIEWER WORKSPACE (ADR-006) */}
+      {activeTab === "explore3d" && activeWorld && (
+        <Explore3DWorkspace
+          world={activeWorld}
+          clock={clockState}
+          calendar={calendarReadout}
+          activeChunks={activeChunks}
+          layers={layers}
+          archetypes={archetypes}
+          definitions={definitions}
+          singletons={singletons}
+          instances={instances}
+          clockBusy={clockBusy}
+          isPlayingClock={isPlayingClock}
+          onTogglePlayClock={() => {
+            if (isPlayingClock) {
+              stopClockPlayback();
+            } else {
+              setTool("pan_inspect");
+              setIsPlayingClock(true);
+            }
+          }}
+          onPausePlayClock={stopClockPlayback}
+          onAdvanceClock={handleAdvanceClock}
+          onJumpToEntity={(instId) => {
+            setFocusedEntityId(instId);
+            setActiveTab("entities");
+          }}
+          onJumpTo2DMap={(xM, yM) => {
+            setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+            setActiveTab("world");
+          }}
+        />
       )}
 
       {/* 2. CATALOG WORKSPACE */}
