@@ -52,8 +52,10 @@ import {
   type VillagerMotionState,
   type VillagerNavigationContext,
   buildNavigationContext,
+  buildTalkGroupSlots,
   createVillagerMotionState,
   stepVillagerMotion,
+  syncVillagerToTimeOfDay,
 } from "./villagerMotion";
 
 export interface ThreeRendererOptions {
@@ -134,6 +136,7 @@ export class ThreeVillageRenderer {
   private lastStaticKey = "";
   private sunTimeHours = 10.5;
   private seasonProgress = 0.0;
+  private illustrativeRoutineEnabled = true;
 
   private tween: {
     t: number;
@@ -416,7 +419,10 @@ export class ThreeVillageRenderer {
     for (const v of this.villagers) {
       const motion = this.villagerMotion.get(v.instanceId);
       if (!motion) continue;
-      const pose = stepVillagerMotion(motion, dt, t, this.villagerNav);
+      const pose = stepVillagerMotion(motion, dt, t, this.villagerNav, {
+        timeOfDayHours: this.sunTimeHours,
+        routineEnabled: this.illustrativeRoutineEnabled,
+      });
       const gy =
         this.sampleThreeGroundY(pose.x, -pose.y) ??
         this.sampleWorldFallbackZ(pose.x, pose.y) ??
@@ -424,12 +430,15 @@ export class ThreeVillageRenderer {
       v.group.position.set(pose.x, gy + pose.bounceM, -pose.y);
       v.group.rotation.y = pose.yawRad;
       v.group.rotation.z = pose.bodyRollRad;
+      v.torso.scale.set(pose.breathScaleXZ, pose.breathScaleY, pose.breathScaleXZ);
       v.leftLeg.rotation.x = pose.leftLegRotX;
       v.rightLeg.rotation.x = pose.rightLegRotX;
       v.leftArm.rotation.x = pose.leftArmRotX;
+      v.leftArm.rotation.z = pose.leftArmRotZ;
       v.rightArm.rotation.x = pose.rightArmRotX;
       v.rightArm.rotation.z = pose.rightArmRotZ;
       v.headGroup.rotation.y = pose.headYawRad;
+      v.headGroup.rotation.x = pose.headPitchRad;
     }
 
     this.skyDome.position.copy(this.camera.position);
@@ -636,9 +645,10 @@ export class ThreeVillageRenderer {
       this.dynamicWorldGroup.add(buildCropFieldAsset(field, this.kit, sampleWorldZ));
     }
 
-    // Villagers scaled by inhabitant_age with persistent locomotion state across clock ticks
+    // Villagers scaled by inhabitant_age with persistent locomotion, talking groups & daily rhythm
     const seenIds = new Set<string>();
     const people = sceneData.placedAssets.people;
+    const { homeSlots, schoolSlots } = buildTalkGroupSlots(people, this.villagerNav);
     for (let i = 0; i < people.length; i++) {
       const person = people[i];
       seenIds.add(person.instanceId);
@@ -651,7 +661,12 @@ export class ThreeVillageRenderer {
         person.placementKind === "authored" &&
         Math.hypot(motion.anchorX - person.x, motion.anchorY - person.y) > 0.25;
       if (!motion || authoredMoved) {
-        motion = createVillagerMotionState(person, handle.hasBasket, this.villagerNav, i);
+        motion = createVillagerMotionState(person, handle.hasBasket, this.villagerNav, i, {
+          homeTalkSlot: homeSlots.get(person.instanceId) ?? null,
+          destTalkSlot: schoolSlots.get(person.instanceId) ?? null,
+          timeOfDayHours: this.sunTimeHours,
+          routineEnabled: this.illustrativeRoutineEnabled,
+        });
         this.villagerMotion.set(person.instanceId, motion);
       } else {
         motion.ageYears = person.ageYears;
@@ -803,6 +818,27 @@ export class ThreeVillageRenderer {
     this.sunTimeHours = timeOfDayHours;
     this.seasonProgress = seasonProgress;
     this.applySunPosition();
+    for (const motion of this.villagerMotion.values()) {
+      syncVillagerToTimeOfDay(
+        motion,
+        this.sunTimeHours,
+        this.illustrativeRoutineEnabled,
+        this.villagerNav,
+      );
+    }
+  }
+
+  setIllustrativeRoutine(enabled: boolean): void {
+    if (this.illustrativeRoutineEnabled === enabled) return;
+    this.illustrativeRoutineEnabled = enabled;
+    for (const motion of this.villagerMotion.values()) {
+      syncVillagerToTimeOfDay(
+        motion,
+        this.sunTimeHours,
+        this.illustrativeRoutineEnabled,
+        this.villagerNav,
+      );
+    }
   }
 
   private applySunPosition(): void {

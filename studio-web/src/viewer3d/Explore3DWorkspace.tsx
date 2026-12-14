@@ -113,6 +113,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   const verticalExaggeration = DEFAULT_VIEWER_CONFIG.defaultVerticalExaggeration;
   const [showMoistureOverlay, setShowMoistureOverlay] = useState(true);
   const [showAmbientFlora, setShowAmbientFlora] = useState(true);
+  const [showIllustrativeRoutine, setShowIllustrativeRoutine] = useState(true);
   const [showLabels, setShowLabels] = useState(false);
   const [painterlyFilter, setPainterlyFilter] = useState(
     DEFAULT_VIEWER_CONFIG.defaultPainterlyFilter,
@@ -333,6 +334,10 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   useEffect(() => {
     rendererRef.current?.setSunTime(timeOfDayHours, seasonProgress);
   }, [timeOfDayHours, seasonProgress]);
+
+  useEffect(() => {
+    rendererRef.current?.setIllustrativeRoutine(showIllustrativeRoutine);
+  }, [showIllustrativeRoutine]);
 
   // Distinguish click-to-select from OrbitControls drag
   const downPosRef = useRef<{ x: number; y: number } | null>(null);
@@ -726,6 +731,18 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
                 onChange={(e) => setShowAmbientFlora(e.target.checked)}
               />
               <span>Illustrative vegetation — not world state</span>
+            </label>
+            <label
+              className="v3d-chip-toggle"
+              title="Deterministic client-side daily rhythm driven by the Sun slider and existing relationships — no position or activity state is stored in the engine"
+            >
+              <input
+                type="checkbox"
+                data-testid="v3d-illustrative-routine-toggle"
+                checked={showIllustrativeRoutine}
+                onChange={(e) => setShowIllustrativeRoutine(e.target.checked)}
+              />
+              <span>Illustrative routine (not simulated)</span>
             </label>
             <label className="v3d-chip-toggle">
               <input

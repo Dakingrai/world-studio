@@ -141,6 +141,18 @@ export interface PlacedTreeAsset {
   seed: number;
 }
 
+export interface PersonRoutineTarget {
+  kind: "field" | "school";
+  targetId: string;
+  x: number;
+  y: number;
+  radiusM: number;
+  minX?: number;
+  minY?: number;
+  maxX?: number;
+  maxY?: number;
+}
+
 export interface PlacedPersonAsset {
   instanceId: string;
   name: string;
@@ -152,6 +164,9 @@ export interface PlacedPersonAsset {
   heightScale: number;
   placementKind: PlacementKind3D;
   placementNote: string | null;
+  dwellingId?: string | null;
+  householdId?: string | null;
+  routineTarget?: PersonRoutineTarget | null;
   seed: number;
 }
 
@@ -1022,9 +1037,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     radiusM: number;
     ring: Array<[number, number]> | null;
     isBuilding: boolean;
+    minX?: number;
+    minY?: number;
+    maxX?: number;
+    maxY?: number;
   }
   const buildingAnchors = new Map<string, SpatialAnchorInfo>();
   const fieldAnchors: SpatialAnchorInfo[] = [];
+  const fieldAnchorById = new Map<string, SpatialAnchorInfo>();
   const exclusionZones: SpatialAnchorInfo[] = [];
 
   for (const inst of input.instances) {
@@ -1055,10 +1075,17 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           radiusM: poly.radiusM,
           ring: poly.ccwRing,
           isBuilding,
+          minX: poly.minX,
+          minY: poly.minY,
+          maxX: poly.maxX,
+          maxY: poly.maxY,
         };
         exclusionZones.push(info);
         if (isBuilding) buildingAnchors.set(inst.instance_id, info);
-        else if (roles.has("habitat_species")) fieldAnchors.push(info);
+        else if (roles.has("habitat_species")) {
+          fieldAnchors.push(info);
+          fieldAnchorById.set(inst.instance_id, info);
+        }
       }
     } else if (inst.geometry.geometry_type === "Point") {
       const [px, py] = inst.geometry.coordinates as [number, number];
@@ -1294,12 +1321,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     return [Math.cos(fallbackYawRad), Math.sin(fallbackYawRad)];
   };
 
-  // Pre-resolve direct or 1-hop (member_of -> lives_in) dwellings for inhabitants without authored Points
+  // Pre-resolve direct or 1-hop (member_of -> lives_in / cultivates) & school (attends / teaches_at) links
   const activeRels = (input.relationships ?? []).filter(
     (r) => !r.is_deleted && r.source_kind === "instance" && r.target_kind === "instance",
   );
   const directLivesIn = new Map<string, string[]>();
   const memberOfGroups = new Map<string, string[]>();
+  const directAttends = new Map<string, string[]>();
+  const directCultivates = new Map<string, string[]>();
   for (const r of activeRels) {
     const srcInst = instById.get(r.source_id);
     const srcArch = srcInst
@@ -1314,6 +1343,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       const cur = memberOfGroups.get(r.source_id) ?? [];
       cur.push(r.target_id);
       memberOfGroups.set(r.source_id, cur);
+    } else if (r.rel_type === "attends" || r.rel_type === "teaches_at") {
+      const cur = directAttends.get(r.source_id) ?? [];
+      cur.push(r.target_id);
+      directAttends.set(r.source_id, cur);
+    } else if (relSem === "cultivates" || r.rel_type === "cultivates") {
+      const cur = directCultivates.get(r.source_id) ?? [];
+      cur.push(r.target_id);
+      directCultivates.set(r.source_id, cur);
     }
   }
 
@@ -1470,6 +1507,53 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       opaque.pushBox(ix, iy, iz + bodyH + 0.03, headS, headS, headS, [0.84, 0.67, 0.52, 1.0]);
       expandBounds(ix, iy, iz + totalH);
 
+      const resolvedDwelling = resolveInhabitantDwelling(inst.instance_id);
+      const resolvedGroups = [...(memberOfGroups.get(inst.instance_id) ?? [])].sort();
+      const householdId = resolvedGroups[0] ?? null;
+
+      // Resolve read-only daytime routine destination (attends/teaches_at -> school; cultivates -> field)
+      let routineTarget: PersonRoutineTarget | null = null;
+      const schoolTargets = [...(directAttends.get(inst.instance_id) ?? [])].sort();
+      for (const sid of schoolTargets) {
+        const sch = buildingAnchors.get(sid);
+        if (sch) {
+          const sf = buildingFrontDirs.get(sch.instanceId) ?? [0, -1];
+          const yardDist = sch.radiusM + 2.4;
+          routineTarget = {
+            kind: "school",
+            targetId: sch.instanceId,
+            x: sch.cx + sf[0] * yardDist,
+            y: sch.cy + sf[1] * yardDist,
+            radiusM: 4.5,
+          };
+          break;
+        }
+      }
+      if (!routineTarget && ageYr >= 13) {
+        const candFields: string[] = [...(directCultivates.get(inst.instance_id) ?? [])];
+        for (const gid of resolvedGroups) {
+          candFields.push(...(directCultivates.get(gid) ?? []));
+        }
+        candFields.sort();
+        for (const fid of candFields) {
+          const fld = fieldAnchorById.get(fid);
+          if (fld) {
+            routineTarget = {
+              kind: "field",
+              targetId: fld.instanceId,
+              x: fld.cx,
+              y: fld.cy,
+              radiusM: fld.radiusM,
+              minX: fld.minX,
+              minY: fld.minY,
+              maxX: fld.maxX,
+              maxY: fld.maxY,
+            };
+            break;
+          }
+        }
+      }
+
       placedAssets.people.push({
         instanceId: inst.instance_id,
         name: inst.name,
@@ -1481,6 +1565,9 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         heightScale: totalH / 1.78,
         placementKind,
         placementNote,
+        dwellingId: resolvedDwelling?.instanceId ?? null,
+        householdId,
+        routineTarget,
         seed: entSeed,
       });
 

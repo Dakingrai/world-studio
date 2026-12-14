@@ -1140,6 +1140,7 @@ function buildRiceTuftGeometry(tipDroop: number): THREE.BufferGeometry {
 export interface AnimatedVillagerHandle {
   instanceId: string;
   group: THREE.Group;
+  torso: THREE.Mesh;
   headGroup: THREE.Group;
   leftLeg: THREE.Mesh;
   rightLeg: THREE.Mesh;
@@ -1249,6 +1250,7 @@ export function buildPersonAsset(
   return {
     instanceId: spec.instanceId,
     group: g,
+    torso: body,
     headGroup,
     leftLeg: L,
     rightLeg: Rl,
@@ -1572,19 +1574,19 @@ export function buildPainterlyTerrainAndMeadow(
   const G3 = col("#c4cf62");
   const G4 = col("#3f7a32");
   const LUSH_DEEP = col("#32722b");
-  const DRY_STRAW = col("#d9be62");
-  const DRY_OCHRE = col("#c6a04c");
-  const DRY_TAN = col("#b4904f");
+  const DRY_KHAKI = col("#c8be96");
+  const DRY_TAN = col("#d1c7a4");
+  const DRY_SAGE = col("#9ba474");
   const DIRT = col("#c9b78e");
   const BANK_SAND = col("#c8b68e");
   const HORIZON_MIST = col("#c9e0ec");
   const tmpCol = new THREE.Color();
   const dryGroundCol = new THREE.Color();
 
-  // Map soil_moisture [0..1] to dryness [0..1] (0 = lush monsoon >= 0.58; 1 = dry season <= 0.14)
+  // Map soil_moisture [0..1] to dryness [0..1] (0 = lush monsoon >= 0.56; 1 = dry season <= 0.14)
   const moistureDryness = (moist: number | null): number => {
     if (!opts.showMoistureOverlay || moist === null || !Number.isFinite(moist)) return 0.0;
-    return sstep(0.58, 0.14, moist);
+    return sstep(0.56, 0.14, moist);
   };
   const moistureWetness = (moist: number | null): number => {
     if (!opts.showMoistureOverlay || moist === null || !Number.isFinite(moist)) return 0.0;
@@ -1656,10 +1658,10 @@ export function buildPainterlyTerrainAndMeadow(
             const wet = moistureWetness(moist);
             if (dry > 0.001) {
               dryGroundCol
-                .copy(DRY_OCHRE)
-                .lerp(DRY_STRAW, sstep(0.32, 0.74, n))
-                .lerp(DRY_TAN, sstep(0.55, 0.22, n2) * 0.5);
-              tmpCol.lerp(dryGroundCol, dry * 0.88);
+                .copy(DRY_KHAKI)
+                .lerp(DRY_TAN, sstep(0.35, 0.76, n))
+                .lerp(DRY_SAGE, sstep(0.58, 0.22, n2) * 0.58);
+              tmpCol.lerp(dryGroundCol, dry * 0.72);
             }
             if (wet > 0.001) {
               tmpCol.lerp(LUSH_DEEP, wet * 0.36);
@@ -1744,9 +1746,9 @@ export function buildPainterlyTerrainAndMeadow(
     const sPos = new Float32Array(ringCount * colsPerRing * 3);
     const sCol = new Float32Array(ringCount * colsPerRing * 3);
 
-    const hA = col("#74a348").lerp(col("#c9a955"), meanDryness * 0.82);
-    const hB = col("#b8c85e").lerp(col("#ddc674"), meanDryness * 0.85);
-    const hC = col("#4f7b3a").lerp(col("#9e8344"), meanDryness * 0.78);
+    const hA = col("#74a348").lerp(col("#b8b38a"), meanDryness * 0.72);
+    const hB = col("#b8c85e").lerp(col("#cfc6a0"), meanDryness * 0.74);
+    const hC = col("#4f7b3a").lerp(col("#8d946c"), meanDryness * 0.68);
 
     // Pre-sample edge heights and moistures around the perimeter for seamless attachment
     const edgeHeights = new Float32Array(colsPerRing);
@@ -1803,8 +1805,8 @@ export function buildPainterlyTerrainAndMeadow(
           .lerp(G2, sstep(0.38, 0.7, n))
           .lerp(G4, sstep(0.42, 0.2, n) * 0.5);
         if (localDry > 0.001) {
-          dryGroundCol.copy(DRY_OCHRE).lerp(DRY_STRAW, sstep(0.32, 0.74, n));
-          tmpCol.lerp(dryGroundCol, localDry * 0.88);
+          dryGroundCol.copy(DRY_KHAKI).lerp(DRY_TAN, sstep(0.34, 0.76, n));
+          tmpCol.lerp(dryGroundCol, localDry * 0.72);
         }
         const stripe = Math.sin(wx * 0.03 + wy * 0.025 + n2 * 6.0) * 0.5 + 0.5;
         dryGroundCol
@@ -1877,13 +1879,13 @@ export function buildPainterlyTerrainAndMeadow(
       "#c2cc60",
     ].map(col);
     const dryGrassPal = [
-      "#d9be5e",
-      "#cbb04e",
-      "#e2cc74",
-      "#bfa048",
-      "#d4b354",
-      "#c8ab52",
-      "#e0c568",
+      "#ccc296",
+      "#c2b88a",
+      "#d5cca4",
+      "#a8af7a",
+      "#c7bd92",
+      "#b7b484",
+      "#d0c8a0",
     ].map(col);
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
@@ -1923,7 +1925,7 @@ export function buildPainterlyTerrainAndMeadow(
 
       bladeCol.copy(grassPal[palIdx]);
       if (dry > 0.001) {
-        bladeCol.lerp(dryGrassPal[palIdx], dry * 0.92);
+        bladeCol.lerp(dryGrassPal[palIdx], dry * 0.78);
       } else if (wet > 0.001) {
         bladeCol.lerp(LUSH_DEEP, wet * 0.22);
       }
