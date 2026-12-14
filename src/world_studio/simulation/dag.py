@@ -9,7 +9,7 @@ from typing import Any, Literal
 
 from world_studio.core.errors import ValidationError
 from world_studio.schemas_entities.semantics import FIELD_SEMANTIC_CONTRACTS, FieldSemantic
-from world_studio.simulation.plugin import InputRef, OutputRef, RulePlugin
+from world_studio.simulation.plugin import InputRef, OutputRef, RulePlugin, UpdateMode
 from world_studio.simulation.registry import RuleRegistry
 from world_studio.spatial.coords import BBox, chunk_bounds
 from world_studio.spatial.halo import compute_invalidated_chunks
@@ -109,8 +109,12 @@ class HaloDependencyDAG:
                 self._upstream[rid].add(dep)
                 self._downstream[dep].add(rid)
 
-        # 2. Implicit dataflow dependencies from OutputRef -> InputRef
+        # 2. Implicit dataflow dependencies from stateless-derived OutputRef -> InputRef
+        #    (STATEFUL_TICK intra-tick ordering uses explicit depends_on_rules so multiple
+        #    mechanisms can read and propose transitions on the same entity role without false cycles.)
         for producer in rules:
+            if producer.metadata.update_mode != UpdateMode.STATELESS_DERIVED:
+                continue
             p_id = producer.metadata.rule_id
             for consumer in rules:
                 c_id = consumer.metadata.rule_id

@@ -15,6 +15,11 @@ from world_studio.core.errors import ValidationError
 from world_studio.core.types import EpistemicState, ProvenanceValue
 
 
+def test_default_world_clock_tick_is_one_standard_day() -> None:
+    clock = WorldClockState(world_id="w_default_day", prng_seed=7)
+    assert clock.seconds_per_tick == pytest.approx(86400.0)
+
+
 def test_calendar_readout_is_unknown_when_fundamentals_unauthored() -> None:
     clock = WorldClockState(
         world_id="w_test",

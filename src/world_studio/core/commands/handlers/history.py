@@ -6,6 +6,7 @@ from typing import Any
 
 import world_studio.persistence._writers as _writers
 from world_studio.core.commands.bus import CommandBus, HandlerContext, HandlerOutput
+from world_studio.core.commands.handlers.entities import refresh_world_capability_warnings
 from world_studio.core.commands.models import (
     BranchWorldFromSnapshotCommand,
     CreateSnapshotCommand,
@@ -66,6 +67,11 @@ def apply_working_state_bundle(
         prng_step_counter=int(clock["prng_step_counter"]),
         scheduled_events=list(clock.get("scheduled_events", [])),
         updated_event_seq=ctx.seq,
+        auto_snapshot_interval_ticks=clock.get("auto_snapshot_interval_ticks"),
+        auto_snapshot_keep_recent=int(clock.get("auto_snapshot_keep_recent", 10)),
+        auto_snapshot_keep_one_per_season=bool(
+            clock.get("auto_snapshot_keep_one_per_season", True)
+        ),
     )
 
     # Any definition version existing in target_world_id that was created AFTER the snapshot
@@ -211,6 +217,7 @@ def apply_working_state_bundle(
             blob_sha256=str(ref["blob_sha256"]),
             updated_event_seq=ctx.seq,
         )
+    refresh_world_capability_warnings(ctx, target_world_id)
 
 
 def register_history_handlers(bus: CommandBus) -> None:
@@ -318,13 +325,37 @@ def register_history_handlers(bus: CommandBus) -> None:
             canonical_root_sha256=state_sha256,
             state_bundle=bundle,
             created_at=ctx.timestamp,
+            is_auto=cmd.is_auto,
+            season_key=cmd.season_key,
         )
+
+        pruned_ids: list[str] = []
+        if cmd.is_auto:
+            clock_cfg = ctx.repo.get_world_clock(cmd.world_id)
+            auto_snaps = [s for s in ctx.repo.list_snapshots(cmd.world_id) if s.is_auto]
+            keep_recent = max(1, int(clock_cfg.auto_snapshot_keep_recent))
+            keep_ids = {s.snapshot_id for s in auto_snaps[-keep_recent:]}
+            if clock_cfg.auto_snapshot_keep_one_per_season:
+                seen_seasons: set[str] = set()
+                for s in auto_snaps:
+                    if s.season_key is not None and s.season_key not in seen_seasons:
+                        seen_seasons.add(s.season_key)
+                        keep_ids.add(s.snapshot_id)
+            pruned_ids = [s.snapshot_id for s in auto_snaps if s.snapshot_id not in keep_ids]
+            if pruned_ids:
+                _writers.delete_snapshots_by_ids(
+                    ctx.tx, world_id=cmd.world_id, snapshot_ids=pruned_ids
+                )
+
         payload = {
             "snapshot_id": snap_id,
             "label": cmd.label.strip(),
             "description": cmd.description,
+            "is_auto": cmd.is_auto,
+            "season_key": cmd.season_key,
             "checkpoint_event_seq": prev_seq,
             "canonical_root_sha256": state_sha256,
+            "pruned_auto_snapshot_ids": pruned_ids,
         }
         return HandlerOutput(
             world_id=cmd.world_id,
@@ -334,7 +365,10 @@ def register_history_handlers(bus: CommandBus) -> None:
             affected_targets=[f"snapshot:{snap_id}"],
             result_data={
                 "snapshot_id": snap_id,
+                "is_auto": cmd.is_auto,
+                "season_key": cmd.season_key,
                 "canonical_root_sha256": state_sha256,
+                "pruned_count": len(pruned_ids),
             },
         )
 

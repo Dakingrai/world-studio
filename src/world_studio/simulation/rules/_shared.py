@@ -24,7 +24,7 @@ def match_surface_water_instance(
     if inst.is_deleted or inst.is_singleton or inst.geometry is None:
         return False, None
     try:
-        arch = ctx.repo.get_archetype(ctx.world_id, inst.archetype_id, inst.archetype_version)
+        arch = ctx.get_archetype(inst.archetype_id, inst.archetype_version)
     except NotFoundError:
         return False, None
     if ArchetypeRole.SURFACE_WATER in arch.spec.roles:
@@ -62,6 +62,9 @@ class SpeciesHabitatSpec:
     temp_field: str | None
     temp_bounds: tuple[float, float] | None
     temp_unknown: bool
+    maturation_field: str | None = None
+    maturation_days: float | None = None
+    maturation_unknown: bool = False
 
 
 def suitability_layer_id(definition_id: str, definition_version: int) -> str:
@@ -105,7 +108,7 @@ def parse_species_habitat_spec(
 ) -> SpeciesHabitatSpec | None:
     """Resolve habitat requirements strictly from entity_pair archetypes with role habitat_species."""
     try:
-        arch = ctx.repo.get_archetype(ctx.world_id, defn.archetype_id, defn.archetype_version)
+        arch = ctx.get_archetype(defn.archetype_id, defn.archetype_version)
     except NotFoundError:
         return None
     if (
@@ -138,8 +141,12 @@ def parse_species_habitat_spec(
     t_field, t_bounds, t_unk = _extract_range_by_semantic(
         FieldSemantic.HABITAT_TEMPERATURE_RANGE, by_sem, defn.properties
     )
+    mat_field, mat_bounds, mat_unk = _extract_min_by_semantic(
+        FieldSemantic.CROP_MATURATION_DAYS, by_sem, defn.properties
+    )
+    mat_days = mat_bounds[0] if mat_bounds is not None else None
 
-    if m_field is None and g_field is None:
+    if all(x is None for x in (m_field, g_field, e_field, t_field, mat_field)):
         return None
 
     return SpeciesHabitatSpec(
@@ -159,6 +166,9 @@ def parse_species_habitat_spec(
         temp_field=t_field,
         temp_bounds=t_bounds,
         temp_unknown=t_unk,
+        maturation_field=mat_field,
+        maturation_days=mat_days,
+        maturation_unknown=mat_unk,
     )
 
 

@@ -1,9 +1,13 @@
-"""RulePlugin eco.plant_instance_check: placed plant suitability & non-blocking consistency warnings."""
+"""RulePlugin eco.plant_instance_check: growing-period plant suitability & non-blocking consistency warnings."""
 
 from __future__ import annotations
 
+import math
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any
+
+import numpy as np
 
 from world_studio.core.errors import NotFoundError
 from world_studio.core.types import EpistemicState, GeometryType, PlanarGeometry
@@ -28,7 +32,12 @@ from world_studio.simulation.plugin import (
     RuleReadContext,
     UpdateMode,
 )
-from world_studio.simulation.rules._shared import parse_species_habitat_spec
+from world_studio.simulation.rules._shared import SpeciesHabitatSpec, parse_species_habitat_spec
+from world_studio.simulation.rules.growing_season import _build_orbital_offset_curve
+from world_studio.simulation.rules.soil_moisture import sample_seasonal_point_moistures
+from world_studio.simulation.rules.species_suitability import _trapezoid_response
+
+_SEASON_SAMPLES = 32
 
 
 def _representative_point(geom: PlanarGeometry) -> tuple[float, float]:
@@ -51,17 +60,168 @@ def _derived_suitability_fields_for_instance(ctx: RuleReadContext, inst: Instanc
     ]
 
 
+@dataclass(frozen=True)
+class _GrowingPeriodEvaluation:
+    state: EpistemicState
+    suitability: float | None
+    period_days: float | None
+    outside_tolerance_fraction: float | None
+
+
+def _evaluate_growing_period_suitability(
+    ctx: RuleReadContext,
+    sp: SpeciesHabitatSpec,
+    x_m: float,
+    y_m: float,
+) -> _GrowingPeriodEvaluation:
+    """Evaluate placed plant suitability over its growing period so seasonal wet/dry swings do not flip warnings."""
+    suit_st, suit_val, _ = ctx.sample_effective_raster_point(sp.layer_id, x_m, y_m)
+    if suit_st in (EpistemicState.UNKNOWN, EpistemicState.PINNED) or suit_val is None:
+        return _GrowingPeriodEvaluation(
+            state=suit_st,
+            suitability=suit_val,
+            period_days=None,
+            outside_tolerance_fraction=None,
+        )
+
+    days_bind = ctx.get_singleton_semantic(FieldSemantic.DAYS_PER_YEAR)
+    if not days_bind.is_known or not isinstance(days_bind.provenance.value, (int, float)):
+        return _GrowingPeriodEvaluation(
+            state=suit_st,
+            suitability=suit_val,
+            period_days=None,
+            outside_tolerance_fraction=None,
+        )
+    days_per_year = float(days_bind.provenance.value)
+
+    seasons_bind = ctx.get_singleton_semantic(FieldSemantic.SEASONS)
+    if seasons_bind.is_known and isinstance(seasons_bind.provenance.value, list) and seasons_bind.provenance.value:
+        curve = _build_orbital_offset_curve(seasons_bind.provenance.value, days_per_year=days_per_year)
+        temp_offsets = curve[0]
+        sample_days = curve[2]
+    else:
+        sample_days = (np.arange(_SEASON_SAMPLES, dtype=np.float64) + 0.5) / _SEASON_SAMPLES * days_per_year
+        temp_offsets = np.zeros_like(sample_days, dtype=np.float64)
+
+    seasonal_moistures = sample_seasonal_point_moistures(ctx, x_m, y_m, sample_days)
+    if seasonal_moistures is None:
+        return _GrowingPeriodEvaluation(
+            state=suit_st,
+            suitability=suit_val,
+            period_days=None,
+            outside_tolerance_fraction=None,
+        )
+
+    rc_map = {rc.rule_id: rc for rc in ctx.repo.list_rule_configs(ctx.world_id)}
+    ss_rc = rc_map.get("eco.species_suitability")
+    margin = float(
+        ss_rc.parameters.get("tolerance_margin_fraction", ctx.parameters["seasonal_margin_fallback"])
+        if ss_rc is not None
+        else ctx.parameters["seasonal_margin_fallback"]
+    )
+
+    threshold = float(ctx.parameters["min_suitable_threshold"])
+    k_total = int(sample_days.shape[0])
+    scores = np.ones(k_total, dtype=np.float64)
+
+    if sp.moisture_field is not None and sp.moisture_bounds is not None:
+        m_lo, m_hi = sp.moisture_bounds
+        m_score = _trapezoid_response(seasonal_moistures, m_lo, m_hi, margin)
+        assert isinstance(m_score, np.ndarray)
+        scores *= m_score
+
+    gs_st, gs_val, _ = ctx.sample_effective_raster_point("growing_season_days", x_m, y_m)
+    if sp.growing_field is not None and sp.growing_bounds is not None:
+        if gs_st == EpistemicState.UNKNOWN or gs_val is None:
+            return _GrowingPeriodEvaluation(EpistemicState.UNKNOWN, None, None, None)
+        g_score = float(_trapezoid_response(gs_val, sp.growing_bounds[0], sp.growing_bounds[1], margin))
+        scores *= g_score
+
+    el_st, el_val, _ = ctx.sample_effective_raster_point("elevation", x_m, y_m)
+    if sp.elevation_bounds is not None:
+        if el_st == EpistemicState.UNKNOWN or el_val is None:
+            return _GrowingPeriodEvaluation(EpistemicState.UNKNOWN, None, None, None)
+        e_score = float(_trapezoid_response(el_val, sp.elevation_bounds[0], sp.elevation_bounds[1], margin))
+        scores *= e_score
+
+    if sp.temp_bounds is not None:
+        temp_bind = ctx.get_singleton_semantic(FieldSemantic.MEAN_ANNUAL_TEMP)
+        lapse_bind = ctx.get_singleton_semantic(FieldSemantic.LAPSE_RATE)
+        amp_bind = ctx.get_singleton_semantic(FieldSemantic.SEASONAL_TEMP_AMPLITUDE)
+        lat_bind = ctx.get_singleton_semantic(FieldSemantic.REFERENCE_LATITUDE)
+        if (
+            not temp_bind.is_known
+            or not isinstance(temp_bind.provenance.value, (int, float))
+            or not lapse_bind.is_known
+            or not isinstance(lapse_bind.provenance.value, (int, float))
+            or el_st == EpistemicState.UNKNOWN
+            or el_val is None
+        ):
+            return _GrowingPeriodEvaluation(EpistemicState.UNKNOWN, None, None, None)
+        local_mean_t = float(temp_bind.provenance.value) - float(lapse_bind.provenance.value) * el_val
+        if (
+            amp_bind.is_known
+            and isinstance(amp_bind.provenance.value, (int, float))
+            and lat_bind.is_known
+            and isinstance(lat_bind.provenance.value, (int, float))
+        ):
+            lat_factor = 0.5 + 0.5 * abs(math.sin(math.radians(float(lat_bind.provenance.value))))
+            eff_amp = float(amp_bind.provenance.value) * lat_factor
+            daily_t = local_mean_t + eff_amp * temp_offsets
+        else:
+            daily_t = np.full(k_total, local_mean_t, dtype=np.float64)
+        t_lo, t_hi = sp.temp_bounds
+        t_score = _trapezoid_response(daily_t, t_lo, t_hi, margin)
+        assert isinstance(t_score, np.ndarray)
+        scores *= t_score
+
+    in_tol = scores >= threshold
+
+    # Annual/seasonal crops with crop_maturation_days evaluate over their best growing window;
+    # year-round perennial plants without crop_maturation_days evaluate over the full orbital year.
+    period_days = (
+        min(days_per_year, float(sp.maturation_days))
+        if (sp.maturation_days is not None and sp.maturation_days > 0.0)
+        else days_per_year
+    )
+    win_len = max(1, min(k_total, int(round(k_total * period_days / days_per_year))))
+
+    doubled_scores = np.concatenate([scores, scores])
+    doubled_tol = np.concatenate([in_tol, in_tol])
+
+    best_mean = -1.0
+    best_outside_frac = 1.0
+    for start_idx in range(k_total):
+        w_scores = doubled_scores[start_idx : start_idx + win_len]
+        w_tol = doubled_tol[start_idx : start_idx + win_len]
+        cand_mean = float(np.mean(w_scores))
+        cand_outside = 1.0 - float(np.mean(w_tol.astype(np.float64)))
+        if cand_mean > best_mean + 1e-9 or (
+            abs(cand_mean - best_mean) <= 1e-9 and cand_outside < best_outside_frac
+        ):
+            best_mean = cand_mean
+            best_outside_frac = cand_outside
+
+    final_suit = float(np.float32(min(max(best_mean, 0.0), 1.0)))
+    return _GrowingPeriodEvaluation(
+        state=EpistemicState.DERIVED,
+        suitability=final_suit,
+        period_days=period_days,
+        outside_tolerance_fraction=best_outside_frac,
+    )
+
+
 class PlantInstanceCheckRule(RulePlugin):
-    """Evaluates placed habitat_species instances against effective suitability rasters."""
+    """Evaluates placed habitat_species instances over their growing period without seasonal warning flip-flops."""
 
     _META = RuleMetadata(
         rule_id="eco.plant_instance_check",
-        version="1.0.0",
-        display_name="Placed Plant Habitat & Epistemic Consistency",
+        version="1.1.0",
+        display_name="Placed Plant Habitat & Growing-Period Consistency",
         description=(
-            "Evaluates placed instances of habitat_species archetypes against their bound species "
-            "version's effective suitability raster, updating fields with semantic "
-            "habitat_suitability and surfacing non-blocking warnings."
+            "Evaluates placed instances of habitat_species archetypes against effective habitat suitability "
+            "(judged across the plant's growing period when seasonal rainfall modulation is active), "
+            "updating fields with semantic habitat_suitability and surfacing non-blocking warnings."
         ),
         update_mode=UpdateMode.STATELESS_DERIVED,
         halo_meters=0.0,
@@ -76,7 +236,7 @@ class PlantInstanceCheckRule(RulePlugin):
                 si_unit="1",
                 value_min=0.0,
                 value_max=1.0,
-                description="Local Habitat Suitability",
+                description="Growing-Period Habitat Suitability",
             ),
             OutputRef(
                 kind="consistency_warning",
@@ -94,7 +254,27 @@ class PlantInstanceCheckRule(RulePlugin):
                 min_value=0.01,
                 max_value=1.0,
                 description="Suitability threshold below which placed plant instances emit UNSUITABLE_HABITAT.",
-            )
+            ),
+            RuleParameterSpec(
+                name="max_outside_tolerance_fraction",
+                label="Maximum Growing-Period Outside-Tolerance Fraction",
+                param_type=RuleParameterType.FLOAT,
+                default=0.50,
+                si_unit="1",
+                min_value=0.0,
+                max_value=1.0,
+                description="Maximum fraction of the plant's growing period allowed outside tolerance before warning.",
+            ),
+            RuleParameterSpec(
+                name="seasonal_margin_fallback",
+                label="Fallback Shoulder Margin",
+                param_type=RuleParameterType.FLOAT,
+                default=0.20,
+                si_unit="1",
+                min_value=0.01,
+                max_value=1.0,
+                description="Default shoulder margin when eco.species_suitability config is unmodified.",
+            ),
         ],
     )
 
@@ -108,6 +288,7 @@ class PlantInstanceCheckRule(RulePlugin):
         target_chunks: Sequence[tuple[int, int]] | None = None,
     ) -> RuleEvaluationResult:
         threshold = float(ctx.parameters["min_suitable_threshold"])
+        max_outside = float(ctx.parameters["max_outside_tolerance_fraction"])
         warnings: list[ConsistencyWarningDraft] = []
         prop_updates: list[tuple[str, str, Any]] = []
 
@@ -130,18 +311,19 @@ class PlantInstanceCheckRule(RulePlugin):
 
             derived_fields = _derived_suitability_fields_for_instance(ctx, inst)
 
-            # If instance has no geometry (e.g. unplaced or clear_geometry=True), reset derived
-            # suitability to None (UNKNOWN) so stale derived values never linger!
             if inst.geometry is None:
                 for fname in derived_fields:
                     prop_updates.append((inst.instance_id, fname, None))
                 continue
 
             x_m, y_m = _representative_point(inst.geometry)
-            suit_st, suit_val, _ = ctx.sample_effective_raster_point(sp.layer_id, x_m, y_m)
+            gp_eval = _evaluate_growing_period_suitability(ctx, sp, x_m, y_m)
+            suit_st = gp_eval.state
+            suit_val = gp_eval.suitability
 
             effective_inst_state = suit_st
             effective_inst_val = suit_val
+            is_inst_pinned = False
             for fname in derived_fields:
                 prop_updates.append((inst.instance_id, fname, suit_val))
                 existing_pv = inst.properties.get(fname)
@@ -152,6 +334,14 @@ class PlantInstanceCheckRule(RulePlugin):
                 ):
                     effective_inst_state = EpistemicState.PINNED
                     effective_inst_val = float(existing_pv.value)
+                    is_inst_pinned = True
+
+            outside_exceeded = (
+                not is_inst_pinned
+                and suit_st != EpistemicState.PINNED
+                and gp_eval.outside_tolerance_fraction is not None
+                and gp_eval.outside_tolerance_fraction > max_outside
+            )
 
             if effective_inst_state == EpistemicState.UNKNOWN or effective_inst_val is None:
                 cx, cy = ctx.point_chunk(x_m, y_m)
@@ -177,7 +367,15 @@ class PlantInstanceCheckRule(RulePlugin):
                         },
                     )
                 )
-            elif effective_inst_val < threshold:
+            elif effective_inst_val < threshold or outside_exceeded:
+                reason_msg = (
+                    f"outside tolerance for {gp_eval.outside_tolerance_fraction * 100.0:.0f}% "
+                    f"of its {gp_eval.period_days:.0f}-day growing period"
+                    if outside_exceeded
+                    and gp_eval.outside_tolerance_fraction is not None
+                    and gp_eval.period_days is not None
+                    else f"has suitability {effective_inst_val:.2f} below threshold {threshold:.2f}"
+                )
                 warnings.append(
                     ConsistencyWarningDraft(
                         warning_id=f"warn_unsuitable_{inst.instance_id}",
@@ -189,8 +387,7 @@ class PlantInstanceCheckRule(RulePlugin):
                         code="UNSUITABLE_HABITAT",
                         message=(
                             f"'{inst.name}' ({defn.name} v{defn.definition_version}) at "
-                            f"({x_m:.1f}, {y_m:.1f}) m has suitability {effective_inst_val:.2f} "
-                            f"below threshold {threshold:.2f}."
+                            f"({x_m:.1f}, {y_m:.1f}) m is {reason_msg}."
                         ),
                         details={
                             "instance_name": inst.name,
@@ -201,6 +398,12 @@ class PlantInstanceCheckRule(RulePlugin):
                             if suit_val is not None
                             else None,
                             "threshold": threshold,
+                            "growing_period_days": gp_eval.period_days,
+                            "outside_tolerance_fraction": (
+                                round(gp_eval.outside_tolerance_fraction, 4)
+                                if gp_eval.outside_tolerance_fraction is not None
+                                else None
+                            ),
                             "suitability_layer_id": sp.layer_id,
                         },
                     )
@@ -234,6 +437,7 @@ class PlantInstanceCheckRule(RulePlugin):
         arch = sp.archetype
 
         threshold = float(ctx.parameters["min_suitable_threshold"])
+        max_outside = float(ctx.parameters["max_outside_tolerance_fraction"])
         if inst.geometry is None:
             is_pinned = pv is not None and pv.epistemic_state == EpistemicState.PINNED
             return ExplainTrace(
@@ -261,7 +465,9 @@ class PlantInstanceCheckRule(RulePlugin):
             )
 
         x_m, y_m = _representative_point(inst.geometry)
-        suit_st, suit_val, _ = ctx.sample_effective_raster_point(sp.layer_id, x_m, y_m)
+        gp_eval = _evaluate_growing_period_suitability(ctx, sp, x_m, y_m)
+        suit_st = gp_eval.state
+        suit_val = gp_eval.suitability
         sm_st, sm_val, _ = ctx.sample_effective_raster_point("soil_moisture", x_m, y_m)
         gs_st, gs_val, _ = ctx.sample_effective_raster_point("growing_season_days", x_m, y_m)
         el_st, el_val, _ = ctx.sample_effective_raster_point("elevation", x_m, y_m)
@@ -271,10 +477,19 @@ class PlantInstanceCheckRule(RulePlugin):
         final_state = EpistemicState.PINNED if is_pinned else sim_state
         final_val = pv.value if (is_pinned and pv is not None) else suit_val
 
+        outside_exceeded = (
+            not is_pinned
+            and suit_st != EpistemicState.PINNED
+            and gp_eval.outside_tolerance_fraction is not None
+            and gp_eval.outside_tolerance_fraction > max_outside
+        )
+
         status_code = "OK"
         if final_state == EpistemicState.UNKNOWN or final_val is None:
             status_code = "UNCHARTED_LOCATION"
-        elif isinstance(final_val, (int, float)) and float(final_val) < threshold:
+        elif (
+            isinstance(final_val, (int, float)) and float(final_val) < threshold
+        ) or outside_exceeded:
             status_code = "UNSUITABLE_HABITAT"
 
         inputs = [
@@ -324,9 +539,26 @@ class PlantInstanceCheckRule(RulePlugin):
                 name="habitat_status",
                 label="Consistency Status",
                 value=status_code,
-                formula=f"UNCHARTED if unknown; UNSUITABLE if < {threshold:.2f}; else OK",
+                formula=f"UNCHARTED if unknown; UNSUITABLE if < {threshold:.2f} or outside_fraction > {max_outside:.2f}; else OK",
             )
         ]
+        if gp_eval.period_days is not None and gp_eval.outside_tolerance_fraction is not None:
+            intermediates.extend(
+                [
+                    ExplainIntermediateTerm(
+                        name="growing_period_days",
+                        label="Evaluated Growing Period",
+                        value=round(gp_eval.period_days, 2),
+                        si_unit="day",
+                    ),
+                    ExplainIntermediateTerm(
+                        name="outside_tolerance_fraction",
+                        label="Fraction of Growing Period Outside Tolerance",
+                        value=round(gp_eval.outside_tolerance_fraction, 4),
+                        si_unit="1",
+                    ),
+                ]
+            )
 
         val_str = f"{float(final_val):.3f}" if isinstance(final_val, (int, float)) else "unknown"
         sim_str = f"{suit_val:.3f}" if suit_val is not None else "unknown"

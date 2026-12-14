@@ -20,6 +20,8 @@ from world_studio.schemas_entities.models import (
     DefinitionRecord,
     InstanceRecord,
     RasterLayerRecord,
+    RegisteredArchetype,
+    RelationshipRecord,
     RuleParameterSpec,
     RuleParameterValue,
     WorldRecord,
@@ -45,6 +47,7 @@ class InputRef(BaseModel):
         "raster_layer_prefix",
         "instance_role",
         "definition_role",
+        "relationship_semantic",
         "world_clock",
     ]
     key: str
@@ -90,6 +93,9 @@ class RuleMetadata(BaseModel):
     update_mode: UpdateMode
     halo_meters: float = Field(ge=0.0)
     halo_param_name: str | None = None
+    cadence_mode: Literal["every_n_ticks", "per_world_day"] = "every_n_ticks"
+    cadence_ticks: int = Field(default=1, ge=1)
+    cadence_param_name: str | None = None
     inputs: list[InputRef]
     outputs: list[OutputRef]
     depends_on_rules: list[str] = Field(default_factory=list)
@@ -235,6 +241,19 @@ class RuleEvaluationResult:
         self.replace_warnings_for_rule = replace_warnings_for_rule
 
 
+class TickEvaluationResult:
+    """Pure declarative proposals returned from a STATEFUL_TICK RulePlugin.evaluate_tick()."""
+
+    def __init__(
+        self,
+        *,
+        proposals: Sequence[Any] | None = None,
+        replace_warnings_for_rule: bool = True,
+    ) -> None:
+        self.proposals = list(proposals) if proposals is not None else []
+        self.replace_warnings_for_rule = replace_warnings_for_rule
+
+
 class SingletonSemanticBinding:
     """Resolved binding of a singleton FieldSemantic to a concrete singleton archetype field."""
 
@@ -300,6 +319,10 @@ class RuleReadContext:
         rule_version: str,
         parameters: dict[str, RuleParameterValue],
         effective_halo_meters: float,
+        effective_cadence_ticks: int = 1,
+        staged_instances: Mapping[str, InstanceRecord] | None = None,
+        staged_derived_tiles: Mapping[tuple[str, int, int], RasterTile] | None = None,
+        shared_cache: dict[str, Any] | None = None,
     ) -> None:
         self.repo = repo
         self.world = world
@@ -308,6 +331,10 @@ class RuleReadContext:
         self.rule_version = rule_version
         self.parameters = parameters
         self.effective_halo_meters = float(effective_halo_meters)
+        self.effective_cadence_ticks = max(1, int(effective_cadence_ticks))
+        self._staged_instances = staged_instances
+        self._staged_derived_tiles = staged_derived_tiles
+        self._cache: dict[str, Any] = shared_cache if shared_cache is not None else {}
         self._layers_by_id: dict[str, RasterLayerRecord] | None = None
         self._active_chunk_set: set[tuple[int, int]] | None = None
 
@@ -335,62 +362,156 @@ class RuleReadContext:
             self._layers_by_id = {
                 ly.layer_id: ly for ly in self.repo.list_raster_layers(self.world_id)
             }
+            if self._staged_derived_tiles is not None:
+                for (lid, _cx, _cy), tile in self._staged_derived_tiles.items():
+                    if lid not in self._layers_by_id:
+                        self._layers_by_id[lid] = RasterLayerRecord(
+                            world_id=self.world_id,
+                            layer_id=lid,
+                            name=lid,
+                            kind="derived",
+                            cell_size_m=self.chunk_size_m / float(tile.cells_per_side),
+                            si_unit="1",
+                            created_event_seq=0,
+                        )
         return self._layers_by_id
 
     def find_raster_layer(self, layer_id: str) -> RasterLayerRecord | None:
         return self._layer_map().get(layer_id)
 
+    def _archetype_map(self) -> dict[tuple[str, int], RegisteredArchetype]:
+        archs: dict[tuple[str, int], RegisteredArchetype] | None = self._cache.get("archs")
+        if archs is None:
+            archs = {
+                (a.archetype_id, a.archetype_version): a
+                for a in self.repo.list_archetypes(self.world_id)
+            }
+            self._cache["archs"] = archs
+        return archs
+
+    def get_archetype(self, archetype_id: str, archetype_version: int) -> RegisteredArchetype:
+        arch = self._archetype_map().get((archetype_id, archetype_version))
+        if arch is None:
+            raise NotFoundError(
+                f"Archetype '{archetype_id}@v{archetype_version}' not found in '{self.world_id}'"
+            )
+        return arch
+
+    def _definition_maps(
+        self,
+    ) -> tuple[dict[tuple[str, int], DefinitionRecord], dict[str, DefinitionRecord]]:
+        pair: (
+            tuple[dict[tuple[str, int], DefinitionRecord], dict[str, DefinitionRecord]] | None
+        ) = self._cache.get("defs")
+        if pair is None:
+            by_ver: dict[tuple[str, int], DefinitionRecord] = {}
+            latest: dict[str, DefinitionRecord] = {}
+            for d in self.repo.list_definitions(
+                self.world_id, include_archived=True, include_retracted=False
+            ):
+                by_ver[(d.definition_id, d.definition_version)] = d
+                cur = latest.get(d.definition_id)
+                if cur is None or d.definition_version > cur.definition_version:
+                    latest[d.definition_id] = d
+            pair = (by_ver, latest)
+            self._cache["defs"] = pair
+        return pair
+
+    def get_definition(
+        self, definition_id: str, definition_version: int | None = None
+    ) -> DefinitionRecord:
+        by_ver, latest = self._definition_maps()
+        if definition_version is not None:
+            defn = by_ver.get((definition_id, definition_version))
+        else:
+            defn = latest.get(definition_id)
+        if defn is None:
+            raise NotFoundError(f"Definition '{definition_id}' not found in '{self.world_id}'")
+        return defn
+
+    def list_relationships(self) -> list[RelationshipRecord]:
+        rels: list[RelationshipRecord] | None = self._cache.get("rels")
+        if rels is None:
+            rels = self.repo.list_relationships(self.world_id, include_deleted=False)
+            self._cache["rels"] = rels
+        return rels
+
+    def _get_cached_plane_tile(
+        self, layer_id: str, plane: Literal["authored", "pin_override"], cx: int, cy: int
+    ) -> RasterTile | None:
+        tiles: dict[tuple[str, str, int, int], RasterTile | None] = self._cache.setdefault(
+            "plane_tiles", {}
+        )
+        key = (layer_id, plane, cx, cy)
+        if key not in tiles:
+            tiles[key] = self.repo.get_raster_chunk_tile(self.world_id, layer_id, plane, cx, cy)
+        return tiles[key]
+
     def get_singleton_semantic(self, semantic: FieldSemantic) -> SingletonSemanticBinding:
         """Resolve a fundamental field from registered singleton instances strictly via FieldSemantic."""
-        singletons = sorted(
-            self.repo.list_instances(self.world_id, only_singletons=True),
-            key=lambda s: s.archetype_id,
+        sem_cache: dict[FieldSemantic, SingletonSemanticBinding] = self._cache.setdefault(
+            "singleton_semantics", {}
         )
+        if semantic in sem_cache:
+            return sem_cache[semantic]
+
+        singletons: list[InstanceRecord] | None = self._cache.get("singletons")
+        if singletons is None:
+            singletons = sorted(
+                self.repo.list_instances(self.world_id, only_singletons=True),
+                key=lambda s: s.archetype_id,
+            )
+            self._cache["singletons"] = singletons
+
         for inst in singletons:
             try:
-                arch = self.repo.get_archetype(
-                    self.world_id, inst.archetype_id, inst.archetype_version
-                )
+                arch = self.get_archetype(inst.archetype_id, inst.archetype_version)
             except NotFoundError:
                 continue
             for f in arch.spec.instance_fields:
                 if f.semantics == semantic:
                     pv = inst.properties.get(f.name, ProvenanceValue.unknown(si_unit=f.si_unit))
-                    return SingletonSemanticBinding(
+                    res = SingletonSemanticBinding(
                         semantic=semantic,
                         archetype_id=arch.archetype_id,
                         archetype_version=arch.archetype_version,
                         field_name=f.name,
                         provenance=pv,
                     )
+                    sem_cache[semantic] = res
+                    return res
 
         # Check latest registered singleton archetypes that have not yet had an instance upserted
         latest_singletons: dict[str, int] = {}
-        for arch in self.repo.list_archetypes(self.world_id):
+        for arch in self._archetype_map().values():
             if arch.spec.kind.value == "singleton":
                 latest_singletons[arch.archetype_id] = max(
                     latest_singletons.get(arch.archetype_id, 0),
                     arch.archetype_version,
                 )
         for arch_id, arch_ver in sorted(latest_singletons.items()):
-            arch = self.repo.get_archetype(self.world_id, arch_id, arch_ver)
+            arch = self.get_archetype(arch_id, arch_ver)
             for f in arch.spec.instance_fields:
                 if f.semantics == semantic:
-                    return SingletonSemanticBinding(
+                    res = SingletonSemanticBinding(
                         semantic=semantic,
                         archetype_id=arch.archetype_id,
                         archetype_version=arch.archetype_version,
                         field_name=f.name,
                         provenance=ProvenanceValue.unknown(si_unit=f.si_unit),
                     )
+                    sem_cache[semantic] = res
+                    return res
 
-        return SingletonSemanticBinding(
+        res = SingletonSemanticBinding(
             semantic=semantic,
             archetype_id=None,
             archetype_version=None,
             field_name=None,
             provenance=ProvenanceValue.unknown(),
         )
+        sem_cache[semantic] = res
+        return res
 
     def get_effective_raster_chunk(
         self, layer_id: str, cx: int, cy: int
@@ -402,10 +523,15 @@ class RuleReadContext:
         if layer is None:
             return None
         if layer.kind == "authored":
-            return self.repo.get_raster_chunk_tile(self.world_id, layer_id, "authored", cx, cy)
+            return self._get_cached_plane_tile(layer_id, "authored", cx, cy)
 
-        der = self.repo.get_derived_cache_tile(self.world_id, layer_id, cx, cy)
-        pin = self.repo.get_raster_chunk_tile(self.world_id, layer_id, "pin_override", cx, cy)
+        der = (
+            self._staged_derived_tiles.get((layer_id, cx, cy))
+            if self._staged_derived_tiles is not None
+            and (layer_id, cx, cy) in self._staged_derived_tiles
+            else self.repo.get_derived_cache_tile(self.world_id, layer_id, cx, cy)
+        )
+        pin = self._get_cached_plane_tile(layer_id, "pin_override", cx, cy)
         if der is None and pin is None:
             return None
         if der is not None and pin is None:
@@ -452,15 +578,20 @@ class RuleReadContext:
             return EpistemicState.UNKNOWN, None, None
 
         if layer.kind == "authored":
-            tile = self.repo.get_raster_chunk_tile(self.world_id, layer_id, "authored", cx, cy)
+            tile = self._get_cached_plane_tile(layer_id, "authored", cx, cy)
             if tile is not None and bool(tile.valid[row, col]):
                 val = float(tile.values[row, col])
                 norm = 0.0 if val == 0.0 else val
                 return EpistemicState.AUTHORED, norm, None
             return EpistemicState.UNKNOWN, None, None
 
-        der = self.repo.get_derived_cache_tile(self.world_id, layer_id, cx, cy)
-        pin = self.repo.get_raster_chunk_tile(self.world_id, layer_id, "pin_override", cx, cy)
+        der = (
+            self._staged_derived_tiles.get((layer_id, cx, cy))
+            if self._staged_derived_tiles is not None
+            and (layer_id, cx, cy) in self._staged_derived_tiles
+            else self.repo.get_derived_cache_tile(self.world_id, layer_id, cx, cy)
+        )
+        pin = self._get_cached_plane_tile(layer_id, "pin_override", cx, cy)
         sim_val: float | None = None
         if der is not None and bool(der.valid[row, col]):
             raw_s = float(der.values[row, col])
@@ -480,11 +611,37 @@ class RuleReadContext:
         return self.repo.query_instances_in_bbox(self.world_id, bbox)
 
     def list_non_singleton_instances(self) -> list[InstanceRecord]:
+        if self._staged_instances is not None:
+            return [
+                self._staged_instances[k]
+                for k in sorted(self._staged_instances)
+                if not self._staged_instances[k].is_singleton
+                and not self._staged_instances[k].is_deleted
+            ]
         return [
             inst
             for inst in self.repo.list_instances(self.world_id, only_singletons=False)
             if not inst.is_singleton
         ]
+
+    def get_instance(self, instance_id: str) -> InstanceRecord:
+        if self._staged_instances is not None and instance_id in self._staged_instances:
+            inst = self._staged_instances[instance_id]
+            if inst.is_deleted:
+                raise NotFoundError(f"Instance '{instance_id}' is deleted")
+            return inst
+        return self.repo.get_instance(self.world_id, instance_id)
+
+    def dt_world_days(self) -> float:
+        """Return effective rule-step duration in world-local orbital days."""
+        day_bind = self.get_singleton_semantic(FieldSemantic.DAY_LENGTH)
+        if day_bind.is_known and isinstance(day_bind.provenance.value, (int, float)):
+            day_len_s = float(day_bind.provenance.value)
+            if day_len_s > 0.0:
+                return (
+                    float(self.effective_cadence_ticks) * float(self.clock.seconds_per_tick)
+                ) / day_len_s
+        return 1.0
 
     def list_active_definitions(self, *, include_archived: bool = False) -> list[DefinitionRecord]:
         return self.repo.list_definitions(self.world_id, include_archived=include_archived)
@@ -595,6 +752,10 @@ class RulePlugin(ABC):
         target_chunks: Sequence[tuple[int, int]] | None = None,
     ) -> RuleEvaluationResult:
         """Evaluate target_chunks (or all active chunks if None) without mutating SQLite."""
+
+    def evaluate_tick(self, ctx: RuleReadContext) -> TickEvaluationResult:
+        """Evaluate one active clock tick for STATEFUL_TICK plugins, emitting declarative proposals."""
+        return TickEvaluationResult()
 
     @abstractmethod
     def explain(self, ctx: RuleReadContext, target: ExplainTarget) -> ExplainTrace:

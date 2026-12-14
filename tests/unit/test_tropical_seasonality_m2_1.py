@@ -119,7 +119,6 @@ instance_fields:
     label: Channel Width
     field_type: float
     si_unit: m
-    semantics: water_channel_width
 """
 
 TROPICAL_CROP_SHRUB_YAML = """
@@ -143,6 +142,12 @@ definition_fields:
     si_unit: day
     semantics: habitat_growing_days_min
     required: true
+  - name: maturation_d
+    label: Maturation Days
+    field_type: float
+    si_unit: day
+    semantics: crop_maturation_days
+    required: false
 instance_fields:
   - name: local_suitability
     label: Local Suitability
@@ -165,7 +170,7 @@ def _setup_tropical_world(tmp_path: Path) -> tuple[CommandBus, ReadRepository, S
             name="sandbox_tropics",
             chunk_size_m=256.0,
             prng_seed=42,
-            seconds_per_tick=3600.0,  # 24 ticks per 86,400s world day
+            # Default seconds_per_tick = 86400.0 (1 world day per tick!)
         )
     )
     world_id = str(res.data["world_id"])
@@ -335,19 +340,34 @@ def test_tropical_wet_vs_dry_season_soil_moisture_riparian_buffer_and_clock_inva
 ) -> None:
     bus, repo, runner, world_id = _setup_tropical_world(tmp_path)
 
-    # Create a moisture-demanding crop/plant species and place one on upland (800, 40) and one by river (20, 40)
+    # Create a moisture-demanding perennial wetland plant (requires >= 0.55 moisture year-round)
+    # and a seasonal wet-season annual upland crop (maturation_d = 100 d, moisture [0.45, 0.98])
     sp_res = bus.execute(
         CreateDefinitionCommand(
             world_id=world_id,
             archetype_id="tropical_plant",
-            name="Taro",
+            name="Wetland Taro",
             properties={
-                "moisture_tol": {"min": 0.40, "max": 0.98},
+                "moisture_tol": {"min": 0.58, "max": 1.00},
                 "growing_days_min": 180.0,
             },
         )
     )
     taro_def_id = str(sp_res.data["definition_id"])
+    upland_crop_def_id = str(
+        bus.execute(
+            CreateDefinitionCommand(
+                world_id=world_id,
+                archetype_id="tropical_plant",
+                name="Wet-Season Millet",
+                properties={
+                    "moisture_tol": {"min": 0.45, "max": 0.98},
+                    "growing_days_min": 100.0,
+                    "maturation_d": 100.0,
+                },
+            )
+        ).data["definition_id"]
+    )
     upland_plant_id = str(
         bus.execute(
             CreateInstanceCommand(
@@ -370,9 +390,20 @@ def test_tropical_wet_vs_dry_season_soil_moisture_riparian_buffer_and_clock_inva
             )
         ).data["instance_id"]
     )
+    upland_seasonal_crop_id = str(
+        bus.execute(
+            CreateInstanceCommand(
+                world_id=world_id,
+                definition_id=upland_crop_def_id,
+                definition_version=1,
+                name="Upland Millet Plot",
+                geometry=PlanarGeometry(geometry_type=GeometryType.POINT, coordinates=[800.0, 60.0]),
+            )
+        ).data["instance_id"]
+    )
 
-    # 1. Step clock to peak WET season: day 90 -> 90 * 24 = 2,160 ticks
-    bus.execute(StepClockCommand(world_id=world_id, ticks=90 * 24))
+    # 1. Step clock to peak WET season: day 90 (90 daily ticks at default 86,400 s/tick)
+    bus.execute(StepClockCommand(world_id=world_id, ticks=90))
     cal_wet = repo.get_calendar_readout(world_id)
     assert cal_wet.day_of_year == 90
     assert cal_wet.active_season_id == "wet"
@@ -387,11 +418,18 @@ def test_tropical_wet_vs_dry_season_soil_moisture_riparian_buffer_and_clock_inva
     riparian_wet_val = float(sm_rip_wet.values[5, 2])
     assert upland_wet_val > 0.70
     assert riparian_wet_val > 0.85
-    # Both plants are suitable in the wet season -> zero warnings
-    assert repo.list_consistency_warnings(world_id) == []
 
-    # 2. Step clock 180 days forward to peak DRY season: day 270 (+4,320 ticks)
-    bus.execute(StepClockCommand(world_id=world_id, ticks=180 * 24))
+    # Growing-period check (ADR-005 §2.4): even in peak wet season, perennial Upland Taro warns
+    # consistently because conditions fall outside [0.55, 0.98] for most of the 360-day year,
+    # whereas Riparian Taro (river seepage) and 100-day seasonal Upland Millet have zero warnings!
+    warns_wet = {w["target_id"]: w for w in repo.list_consistency_warnings(world_id)}
+    assert upland_plant_id in warns_wet
+    assert warns_wet[upland_plant_id]["code"] == "UNSUITABLE_HABITAT"
+    assert riparian_plant_id not in warns_wet
+    assert upland_seasonal_crop_id not in warns_wet
+
+    # 2. Step clock 180 days forward to peak DRY season: day 270 (+180 daily ticks)
+    bus.execute(StepClockCommand(world_id=world_id, ticks=180))
     cal_dry = repo.get_calendar_readout(world_id)
     assert cal_dry.day_of_year == 270
     assert cal_dry.active_season_id == "dry"
@@ -416,11 +454,11 @@ def test_tropical_wet_vs_dry_season_soil_moisture_riparian_buffer_and_clock_inva
     assert riparian_dry_val > 0.48
     assert upland_wet_val - upland_dry_val > 0.55
 
-    # Upland Taro now flags UNSUITABLE_HABITAT in the dry season, while Riparian Taro stays healthy!
+    # Warnings DO NOT FLIP across wet vs. dry seasons: Upland Taro still warns, and neither
+    # Riparian Taro nor 100-day seasonal Upland Millet emits a false dry-season warning!
     warns_dry = {w["target_id"]: w for w in repo.list_consistency_warnings(world_id)}
-    assert upland_plant_id in warns_dry
+    assert set(warns_dry.keys()) == {upland_plant_id}
     assert warns_dry[upland_plant_id]["code"] == "UNSUITABLE_HABITAT"
-    assert riparian_plant_id not in warns_dry
 
     # Verify explain() exposes orbital day and seasonal rainfall modulation terms
     trace_dry = runner.explain(

@@ -1,4 +1,4 @@
-"""Closed, versioned ArchetypeRole, FieldSemantic, and Relationship Role vocabularies (v2)."""
+"""Closed, versioned ArchetypeRole and FieldSemantic vocabularies (v2 — ADR-005 slimmed)."""
 
 from __future__ import annotations
 
@@ -15,25 +15,19 @@ _DEF_OR_INST: frozenset[PlacementKind] = frozenset({"definition_fields", "instan
 
 
 class ArchetypeRole(StrEnum):
-    """Closed vocabulary of simulation roles an Archetype YAML may declare."""
+    """Closed vocabulary of fundamental simulation roles an Archetype YAML may declare."""
 
-    # M2 environmental & ecological roles
+    # M2 environmental & ecological roles (unified wild + cultivated plant biology)
     SURFACE_WATER = "surface_water"
     HABITAT_SPECIES = "habitat_species"
 
-    # M3 settlement, demography, kinship, agriculture, school & equipment roles
+    # M3 minimal mechanism roles (ADR-005: mechanisms, not institutions)
     INHABITANT = "inhabitant"
-    HOUSEHOLD = "household"
-    SHELTER = "shelter"
-    STORAGE_STRUCTURE = "storage_structure"
-    CULTIVATED_FIELD = "cultivated_field"
-    EDUCATION_BUILDING = "education_building"
-    TOOL_OR_VEHICLE = "tool_or_vehicle"
-    CONSTRUCTION_MATERIAL = "construction_material"
+    STORAGE = "storage"
 
 
 class FieldSemantic(StrEnum):
-    """Closed, typed vocabulary of simulation semantics a FieldSpec may declare."""
+    """Closed, typed vocabulary of simulation semantics consumed by active engine mechanisms."""
 
     # Planetary / astronomical / calendar singleton fundamentals
     DAY_LENGTH = "day_length"
@@ -42,7 +36,7 @@ class FieldSemantic(StrEnum):
     REFERENCE_LATITUDE = "reference_latitude"
     SEASONS = "seasons"
 
-    # Regional climate & world technology singleton fundamentals
+    # Regional climate & world capability singleton fundamentals
     MEAN_ANNUAL_RAINFALL = "mean_annual_rainfall"
     SEASONAL_RAINFALL_AMPLITUDE = "seasonal_rainfall_amplitude"
     WET_SEASON_PEAK_DAY = "wet_season_peak_day"
@@ -51,54 +45,39 @@ class FieldSemantic(StrEnum):
     LAPSE_RATE = "lapse_rate"
     PERMITTED_POWER_SOURCES = "permitted_power_sources"
 
-    # Surface-water spatial feature attributes
-    WATER_CHANNEL_WIDTH = "water_channel_width"
-
-    # Plant / habitat species definition requirements & derived instance suitability
+    # Unified plant species biology, suitability & optional crop growth/yield (requires habitat_species)
     HABITAT_MOISTURE_RANGE = "habitat_moisture_range"
     HABITAT_GROWING_DAYS_RANGE = "habitat_growing_days_range"
     HABITAT_GROWING_DAYS_MIN = "habitat_growing_days_min"
     HABITAT_ELEVATION_RANGE = "habitat_elevation_range"
     HABITAT_TEMPERATURE_RANGE = "habitat_temperature_range"
     HABITAT_SUITABILITY = "habitat_suitability"
-
-    # M3 Inhabitant demography, needs & education (requires role inhabitant)
-    ADULTHOOD_AGE = "adulthood_age"
-    SCHOOL_AGE_RANGE = "school_age_range"
-    ADULT_DAILY_RATION = "adult_daily_ration"
-    CHILD_DAILY_RATION = "child_daily_ration"
-    INHABITANT_AGE = "inhabitant_age"
-    LIFE_STAGE = "life_stage"
-    NUTRITION_LEVEL = "nutrition_level"
-    ENERGY_LEVEL = "energy_level"
-    EDUCATION_PROGRESS = "education_progress"
-    CURRENT_ACTIVITY = "current_activity"
-
-    # M3 Households, shelters, storage, materials & school buildings
-    MATERIAL_DURABILITY_YEARS = "material_durability_years"
-    PRIMARY_MATERIAL = "primary_material"
-    SHELTER_CAPACITY = "shelter_capacity"
-    STUDENT_CAPACITY = "student_capacity"
-    DAILY_INSTRUCTION_DURATION = "daily_instruction_duration"
-    STRUCTURAL_CONDITION = "structural_condition"
-    STORAGE_CAPACITY_MASS = "storage_capacity_mass"
-    STORAGE_SPOILAGE_RATE = "storage_spoilage_rate"
-    FOOD_STOCK_MASS = "food_stock_mass"
-    EQUIPMENT_INVENTORY = "equipment_inventory"
-
-    # M3 Cultivated fields & crops (requires role cultivated_field)
     CROP_MATURATION_DAYS = "crop_maturation_days"
     CROP_BASE_YIELD = "crop_base_yield"
-    CROP_MOISTURE_RANGE = "crop_moisture_range"
-    CROP_TEMPERATURE_RANGE = "crop_temperature_range"
     CROP_GROWTH_PROGRESS = "crop_growth_progress"
     CROP_HEALTH = "crop_health"
     HARVESTABLE_YIELD_MASS = "harvestable_yield_mass"
 
-    # M3 Equipment, tools & vehicles (requires role tool_or_vehicle; validated per world)
+    # M3 Inhabitant continuous aging & metabolic food need (requires inhabitant)
+    INHABITANT_AGE = "inhabitant_age"
+    DAILY_FOOD_NEED = "daily_food_need"
+
+    # M3 Storage container capacity, passive spoilage & bulk food stock (requires storage)
+    STORAGE_CAPACITY_MASS = "storage_capacity_mass"
+    STORAGE_SPOILAGE_RATE = "storage_spoilage_rate"
+    FOOD_STOCK_MASS = "food_stock_mass"
+
+    # M3 Capability power mode on any equipment, vehicle, or machine definition/instance
     POWER_SOURCE = "power_source"
-    CULTIVATION_SPEED_MULTIPLIER = "cultivation_speed_multiplier"
-    HAUL_CAPACITY_MASS = "haul_capacity_mass"
+
+
+class RelationshipSemantic(StrEnum):
+    """Closed, typed vocabulary of relationship semantics consumed by active engine mechanisms."""
+
+    MEMBER_OF = "member_of"
+    CULTIVATES = "cultivates"
+    USES_STORAGE = "uses_storage"
+    USES_TOOL = "uses_tool"
 
 
 @dataclass(frozen=True)
@@ -137,6 +116,8 @@ ROLE_CONTRACTS: dict[ArchetypeRole, RoleContract] = {
                 FieldSemantic.HABITAT_MOISTURE_RANGE,
                 FieldSemantic.HABITAT_GROWING_DAYS_RANGE,
                 FieldSemantic.HABITAT_GROWING_DAYS_MIN,
+                FieldSemantic.HABITAT_TEMPERATURE_RANGE,
+                FieldSemantic.CROP_MATURATION_DAYS,
             }
         ),
     ),
@@ -145,62 +126,12 @@ ROLE_CONTRACTS: dict[ArchetypeRole, RoleContract] = {
         allowed_kinds=frozenset({"entity_pair", "instance_only"}),
         requires_geometry=True,
     ),
-    ArchetypeRole.HOUSEHOLD: RoleContract(
-        role=ArchetypeRole.HOUSEHOLD,
-        allowed_kinds=frozenset({"instance_only", "entity_pair"}),
-        requires_geometry=False,
-    ),
-    ArchetypeRole.SHELTER: RoleContract(
-        role=ArchetypeRole.SHELTER,
+    ArchetypeRole.STORAGE: RoleContract(
+        role=ArchetypeRole.STORAGE,
         allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        requires_geometry=True,
-    ),
-    ArchetypeRole.STORAGE_STRUCTURE: RoleContract(
-        role=ArchetypeRole.STORAGE_STRUCTURE,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        requires_geometry=True,
-    ),
-    ArchetypeRole.CULTIVATED_FIELD: RoleContract(
-        role=ArchetypeRole.CULTIVATED_FIELD,
-        allowed_kinds=frozenset({"entity_pair"}),
-        requires_geometry=True,
-        required_any_definition_semantics=frozenset(
-            {
-                FieldSemantic.CROP_MATURATION_DAYS,
-                FieldSemantic.CROP_BASE_YIELD,
-            }
-        ),
-    ),
-    ArchetypeRole.EDUCATION_BUILDING: RoleContract(
-        role=ArchetypeRole.EDUCATION_BUILDING,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        requires_geometry=True,
-    ),
-    ArchetypeRole.TOOL_OR_VEHICLE: RoleContract(
-        role=ArchetypeRole.TOOL_OR_VEHICLE,
-        allowed_kinds=frozenset({"standalone_definition", "entity_pair"}),
-        requires_geometry=False,
-    ),
-    ArchetypeRole.CONSTRUCTION_MATERIAL: RoleContract(
-        role=ArchetypeRole.CONSTRUCTION_MATERIAL,
-        allowed_kinds=frozenset({"standalone_definition"}),
         requires_geometry=False,
     ),
 }
-
-_BUILDING_ROLES = frozenset(
-    {
-        ArchetypeRole.SHELTER,
-        ArchetypeRole.STORAGE_STRUCTURE,
-        ArchetypeRole.EDUCATION_BUILDING,
-    }
-)
-_STORAGE_OR_HOUSEHOLD_ROLES = frozenset(
-    {
-        ArchetypeRole.STORAGE_STRUCTURE,
-        ArchetypeRole.HOUSEHOLD,
-    }
-)
 
 FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
     # --- Singleton Fundamentals ---
@@ -300,17 +231,7 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         allowed_placements=_INST_ONLY,
         allowed_kinds=frozenset({"singleton"}),
     ),
-    # --- Surface Water ---
-    FieldSemantic.WATER_CHANNEL_WIDTH: FieldSemanticContract(
-        semantic=FieldSemantic.WATER_CHANNEL_WIDTH,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="m",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"instance_only", "entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.SURFACE_WATER}),
-        min_si_value=0.0,
-    ),
-    # --- Habitat Species ---
+    # --- Unified Plant Species Biology & Optional Crop Growth/Yield ---
     FieldSemantic.HABITAT_MOISTURE_RANGE: FieldSemanticContract(
         semantic=FieldSemantic.HABITAT_MOISTURE_RANGE,
         expected_field_types=frozenset({"range_float"}),
@@ -361,195 +282,13 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         requires_derived=True,
     ),
-    # --- M3 Inhabitant Demography, Needs & Education ---
-    FieldSemantic.ADULTHOOD_AGE: FieldSemanticContract(
-        semantic=FieldSemantic.ADULTHOOD_AGE,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="yr",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.SCHOOL_AGE_RANGE: FieldSemanticContract(
-        semantic=FieldSemantic.SCHOOL_AGE_RANGE,
-        expected_field_types=frozenset({"range_float"}),
-        expected_si_unit="yr",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-    ),
-    FieldSemantic.ADULT_DAILY_RATION: FieldSemanticContract(
-        semantic=FieldSemantic.ADULT_DAILY_RATION,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="kg/day",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.CHILD_DAILY_RATION: FieldSemanticContract(
-        semantic=FieldSemantic.CHILD_DAILY_RATION,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="kg/day",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.INHABITANT_AGE: FieldSemanticContract(
-        semantic=FieldSemantic.INHABITANT_AGE,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="yr",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.LIFE_STAGE: FieldSemanticContract(
-        semantic=FieldSemantic.LIFE_STAGE,
-        expected_field_types=frozenset({"enum", "string"}),
-        expected_si_unit=None,
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-    ),
-    FieldSemantic.NUTRITION_LEVEL: FieldSemanticContract(
-        semantic=FieldSemantic.NUTRITION_LEVEL,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="1",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-        max_si_value=1.0,
-    ),
-    FieldSemantic.ENERGY_LEVEL: FieldSemanticContract(
-        semantic=FieldSemantic.ENERGY_LEVEL,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="1",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-        max_si_value=1.0,
-    ),
-    FieldSemantic.EDUCATION_PROGRESS: FieldSemanticContract(
-        semantic=FieldSemantic.EDUCATION_PROGRESS,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="s",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.CURRENT_ACTIVITY: FieldSemanticContract(
-        semantic=FieldSemantic.CURRENT_ACTIVITY,
-        expected_field_types=frozenset({"string"}),
-        expected_si_unit=None,
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.INHABITANT}),
-    ),
-    # --- M3 Households, Shelters, Storage, Materials & School ---
-    FieldSemantic.MATERIAL_DURABILITY_YEARS: FieldSemanticContract(
-        semantic=FieldSemantic.MATERIAL_DURABILITY_YEARS,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="yr",
-        allowed_placements=_DEF_ONLY,
-        allowed_kinds=frozenset({"standalone_definition"}),
-        required_roles=frozenset({ArchetypeRole.CONSTRUCTION_MATERIAL}),
-        min_si_value=1e-6,
-    ),
-    FieldSemantic.PRIMARY_MATERIAL: FieldSemanticContract(
-        semantic=FieldSemantic.PRIMARY_MATERIAL,
-        expected_field_types=frozenset({"string"}),
-        expected_si_unit=None,
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_BUILDING_ROLES,
-    ),
-    FieldSemantic.SHELTER_CAPACITY: FieldSemanticContract(
-        semantic=FieldSemantic.SHELTER_CAPACITY,
-        expected_field_types=frozenset({"int"}),
-        expected_si_unit=None,
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.SHELTER}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.STUDENT_CAPACITY: FieldSemanticContract(
-        semantic=FieldSemantic.STUDENT_CAPACITY,
-        expected_field_types=frozenset({"int"}),
-        expected_si_unit=None,
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.EDUCATION_BUILDING}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.DAILY_INSTRUCTION_DURATION: FieldSemanticContract(
-        semantic=FieldSemantic.DAILY_INSTRUCTION_DURATION,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="s",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=frozenset({ArchetypeRole.EDUCATION_BUILDING}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.STRUCTURAL_CONDITION: FieldSemanticContract(
-        semantic=FieldSemantic.STRUCTURAL_CONDITION,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="1",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_BUILDING_ROLES,
-        min_si_value=0.0,
-        max_si_value=1.0,
-    ),
-    FieldSemantic.STORAGE_CAPACITY_MASS: FieldSemanticContract(
-        semantic=FieldSemantic.STORAGE_CAPACITY_MASS,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="kg",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_STORAGE_OR_HOUSEHOLD_ROLES,
-        min_si_value=0.0,
-    ),
-    FieldSemantic.STORAGE_SPOILAGE_RATE: FieldSemanticContract(
-        semantic=FieldSemantic.STORAGE_SPOILAGE_RATE,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="1/day",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_STORAGE_OR_HOUSEHOLD_ROLES,
-        min_si_value=0.0,
-        max_si_value=1.0,
-    ),
-    FieldSemantic.FOOD_STOCK_MASS: FieldSemanticContract(
-        semantic=FieldSemantic.FOOD_STOCK_MASS,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="kg",
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_STORAGE_OR_HOUSEHOLD_ROLES,
-        min_si_value=0.0,
-    ),
-    FieldSemantic.EQUIPMENT_INVENTORY: FieldSemanticContract(
-        semantic=FieldSemantic.EQUIPMENT_INVENTORY,
-        expected_field_types=frozenset({"json"}),
-        expected_si_unit=None,
-        allowed_placements=_INST_ONLY,
-        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
-        required_roles=_STORAGE_OR_HOUSEHOLD_ROLES,
-    ),
-    # --- M3 Cultivated Fields & Crops ---
     FieldSemantic.CROP_MATURATION_DAYS: FieldSemanticContract(
         semantic=FieldSemantic.CROP_MATURATION_DAYS,
         expected_field_types=frozenset({"float"}),
         expected_si_unit="day",
         allowed_placements=_DEF_ONLY,
         allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
+        required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         min_si_value=1e-6,
     ),
     FieldSemantic.CROP_BASE_YIELD: FieldSemanticContract(
@@ -558,24 +297,8 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         expected_si_unit="kg/m^2",
         allowed_placements=_DEF_ONLY,
         allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
+        required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         min_si_value=0.0,
-    ),
-    FieldSemantic.CROP_MOISTURE_RANGE: FieldSemanticContract(
-        semantic=FieldSemantic.CROP_MOISTURE_RANGE,
-        expected_field_types=frozenset({"range_float"}),
-        expected_si_unit="1",
-        allowed_placements=_DEF_ONLY,
-        allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
-    ),
-    FieldSemantic.CROP_TEMPERATURE_RANGE: FieldSemanticContract(
-        semantic=FieldSemantic.CROP_TEMPERATURE_RANGE,
-        expected_field_types=frozenset({"range_float"}),
-        expected_si_unit="K",
-        allowed_placements=_DEF_ONLY,
-        allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
     ),
     FieldSemantic.CROP_GROWTH_PROGRESS: FieldSemanticContract(
         semantic=FieldSemantic.CROP_GROWTH_PROGRESS,
@@ -583,7 +306,7 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         expected_si_unit="1",
         allowed_placements=_INST_ONLY,
         allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
+        required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         min_si_value=0.0,
         max_si_value=1.0,
     ),
@@ -593,7 +316,7 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         expected_si_unit="1",
         allowed_placements=_INST_ONLY,
         allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
+        required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         min_si_value=0.0,
         max_si_value=1.0,
     ),
@@ -603,47 +326,64 @@ FIELD_SEMANTIC_CONTRACTS: dict[FieldSemantic, FieldSemanticContract] = {
         expected_si_unit="kg",
         allowed_placements=_INST_ONLY,
         allowed_kinds=frozenset({"entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.CULTIVATED_FIELD}),
+        required_roles=frozenset({ArchetypeRole.HABITAT_SPECIES}),
         min_si_value=0.0,
     ),
-    # --- M3 Equipment, Tools & Vehicles ---
+    # --- M3 Inhabitant Continuous Aging & Daily Food Need ---
+    FieldSemantic.INHABITANT_AGE: FieldSemanticContract(
+        semantic=FieldSemantic.INHABITANT_AGE,
+        expected_field_types=frozenset({"float"}),
+        expected_si_unit="yr",
+        allowed_placements=_INST_ONLY,
+        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
+        required_roles=frozenset({ArchetypeRole.INHABITANT}),
+        min_si_value=0.0,
+    ),
+    FieldSemantic.DAILY_FOOD_NEED: FieldSemanticContract(
+        semantic=FieldSemantic.DAILY_FOOD_NEED,
+        expected_field_types=frozenset({"float"}),
+        expected_si_unit="kg/day",
+        allowed_placements=_DEF_OR_INST,
+        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
+        required_roles=frozenset({ArchetypeRole.INHABITANT}),
+        min_si_value=0.0,
+    ),
+    # --- M3 Storage Stock, Capacity & Passive Spoilage ---
+    FieldSemantic.STORAGE_CAPACITY_MASS: FieldSemanticContract(
+        semantic=FieldSemantic.STORAGE_CAPACITY_MASS,
+        expected_field_types=frozenset({"float"}),
+        expected_si_unit="kg",
+        allowed_placements=_DEF_OR_INST,
+        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
+        required_roles=frozenset({ArchetypeRole.STORAGE}),
+        min_si_value=0.0,
+    ),
+    FieldSemantic.STORAGE_SPOILAGE_RATE: FieldSemanticContract(
+        semantic=FieldSemantic.STORAGE_SPOILAGE_RATE,
+        expected_field_types=frozenset({"float"}),
+        expected_si_unit="1/day",
+        allowed_placements=_DEF_OR_INST,
+        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
+        required_roles=frozenset({ArchetypeRole.STORAGE}),
+        min_si_value=0.0,
+        max_si_value=1.0,
+    ),
+    FieldSemantic.FOOD_STOCK_MASS: FieldSemanticContract(
+        semantic=FieldSemantic.FOOD_STOCK_MASS,
+        expected_field_types=frozenset({"float"}),
+        expected_si_unit="kg",
+        allowed_placements=_INST_ONLY,
+        allowed_kinds=frozenset({"entity_pair", "instance_only"}),
+        required_roles=frozenset({ArchetypeRole.STORAGE}),
+        min_si_value=0.0,
+    ),
+    # --- M3 Capability Power Mode (allowed on any non-singleton archetype) ---
     FieldSemantic.POWER_SOURCE: FieldSemanticContract(
         semantic=FieldSemantic.POWER_SOURCE,
         expected_field_types=frozenset({"string", "enum"}),
         expected_si_unit=None,
         allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"standalone_definition", "entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.TOOL_OR_VEHICLE}),
+        allowed_kinds=frozenset({"standalone_definition", "entity_pair", "instance_only"}),
+        required_roles=frozenset(),
     ),
-    FieldSemantic.CULTIVATION_SPEED_MULTIPLIER: FieldSemanticContract(
-        semantic=FieldSemantic.CULTIVATION_SPEED_MULTIPLIER,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="1",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"standalone_definition", "entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.TOOL_OR_VEHICLE}),
-        min_si_value=0.0,
-    ),
-    FieldSemantic.HAUL_CAPACITY_MASS: FieldSemanticContract(
-        semantic=FieldSemantic.HAUL_CAPACITY_MASS,
-        expected_field_types=frozenset({"float"}),
-        expected_si_unit="kg",
-        allowed_placements=_DEF_OR_INST,
-        allowed_kinds=frozenset({"standalone_definition", "entity_pair"}),
-        required_roles=frozenset({ArchetypeRole.TOOL_OR_VEHICLE}),
-        min_si_value=0.0,
-    ),
-}
-
-# Closed role endpoint contracts for M3 household, kinship, building, field, storage, and school relationships
-SETTLEMENT_RELATIONSHIP_ROLE_CONTRACTS: dict[str, tuple[ArchetypeRole, ArchetypeRole]] = {
-    "member_of_household": (ArchetypeRole.INHABITANT, ArchetypeRole.HOUSEHOLD),
-    "parent_of": (ArchetypeRole.INHABITANT, ArchetypeRole.INHABITANT),
-    "partner_of": (ArchetypeRole.INHABITANT, ArchetypeRole.INHABITANT),
-    "kin_of": (ArchetypeRole.INHABITANT, ArchetypeRole.INHABITANT),
-    "occupies_shelter": (ArchetypeRole.HOUSEHOLD, ArchetypeRole.SHELTER),
-    "tends_field": (ArchetypeRole.HOUSEHOLD, ArchetypeRole.CULTIVATED_FIELD),
-    "uses_storage": (ArchetypeRole.HOUSEHOLD, ArchetypeRole.STORAGE_STRUCTURE),
-    "enrolled_at": (ArchetypeRole.INHABITANT, ArchetypeRole.EDUCATION_BUILDING),
-    "teaches_at": (ArchetypeRole.INHABITANT, ArchetypeRole.EDUCATION_BUILDING),
 }

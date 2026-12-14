@@ -20,6 +20,7 @@ from world_studio.core.commands.models import (
     CreateInstanceCommand,
     CreateRelationshipCommand,
     CreateWorldCommand,
+    DeleteInstanceCommand,
     DeleteNoteCommand,
     DeleteRelationshipCommand,
     MigrateInstanceDefinitionCommand,
@@ -27,6 +28,7 @@ from world_studio.core.commands.models import (
     RegisterArchetypeCommand,
     SetDefinitionArchivalCommand,
     SetDerivedInstancePropertyCommand,
+    UndoCommand,
     UnpinInstancePropertyCommand,
     UpdateDefinitionCommand,
     UpsertNoteCommand,
@@ -343,6 +345,54 @@ def test_definition_v1_to_v2_isolation_migration_and_pinning(tmp_path: Path) -> 
 
 def test_relationships_and_markdown_notes(tmp_path: Path) -> None:
     bus, repo, world_id = _setup_world(tmp_path)
+    bus.execute(
+        CreateDefinitionCommand(
+            world_id=world_id,
+            definition_id="def_shrub_rel",
+            archetype_id="synthetic_shrub",
+            name="Rel Shrub",
+            properties={
+                "optimal_moisture": {"min": 0.3, "max": 0.7},
+                "min_growing_days": 100.0,
+            },
+        )
+    )
+    bus.execute(
+        CreateInstanceCommand(
+            world_id=world_id,
+            instance_id="shrub_01",
+            definition_id="def_shrub_rel",
+            name="Shrub 01",
+            geometry=PlanarGeometry.point(10.0, 20.0),
+        )
+    )
+    bus.execute(
+        CreateInstanceCommand(
+            world_id=world_id,
+            instance_id="stream_01",
+            archetype_id="synthetic_watercourse",
+            name="Stream 01",
+            properties={"channel_width_m": 4.0},
+            geometry=PlanarGeometry(
+                geometry_type=GeometryType.LINESTRING,
+                coordinates=[[0.0, 0.0], [50.0, 50.0]],
+            ),
+        )
+    )
+
+    # Structural reference check: dangling source or target instance IDs MUST be blocked
+    with pytest.raises(ValidationError, match="does not exist"):
+        bus.execute(
+            CreateRelationshipCommand(
+                world_id=world_id,
+                rel_type="grows_near",
+                source_kind="instance",
+                source_id="shrub_01",
+                target_kind="instance",
+                target_id="nonexistent_stream",
+            )
+        )
+
     rel_res = bus.execute(
         CreateRelationshipCommand(
             world_id=world_id,
@@ -356,6 +406,13 @@ def test_relationships_and_markdown_notes(tmp_path: Path) -> None:
     )
     rel_id = rel_res.data["relationship_id"]
     assert len(repo.list_relationships(world_id)) == 1
+
+    # Deleting an instance cascades soft-delete to incident relationships; Undo restores both!
+    bus.execute(DeleteInstanceCommand(world_id=world_id, instance_id="stream_01"))
+    assert repo.list_relationships(world_id) == []
+    bus.execute(UndoCommand(world_id=world_id))
+    assert len(repo.list_relationships(world_id)) == 1
+
     bus.execute(DeleteRelationshipCommand(world_id=world_id, relationship_id=rel_id))
     assert repo.list_relationships(world_id) == []
 

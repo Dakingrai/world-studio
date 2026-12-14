@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import math
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -13,17 +13,20 @@ from world_studio.core.types import EpistemicState, ProvenanceValue
 
 
 class WorldClockState(BaseModel):
-    """Persisted monotonic world simulation clock and deterministic PRNG state."""
+    """Persisted monotonic world simulation clock and auto-snapshot retention policy."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     world_id: str
     current_tick: int = Field(default=0, ge=0)
-    seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+    seconds_per_tick: float = Field(default=86400.0, gt=0.0)
     is_paused: bool = True
     prng_seed: int
     prng_step_counter: int = Field(default=0, ge=0)
     scheduled_events: list[dict[str, Any]] = Field(default_factory=list)
+    auto_snapshot_interval_ticks: int | None = Field(default=None, ge=1)
+    auto_snapshot_keep_recent: int = Field(default=10, ge=1)
+    auto_snapshot_keep_one_per_season: bool = True
 
 
 class CalendarReadout(BaseModel):
@@ -233,6 +236,78 @@ def resolve_calendar_readout(
         active_season_id=active_season_id,
         active_season_name=active_season_name,
     )
+
+
+def ticks_until_calendar_target(
+    clock: WorldClockState,
+    target: Literal["next_day", "next_season"],
+    *,
+    day_length_pv: ProvenanceValue | None,
+    days_per_year_pv: ProvenanceValue | None,
+    seasons_pv: ProvenanceValue | None = None,
+) -> int:
+    """Compute ticks >= 1 required to reach the next orbital day or next season boundary."""
+    if (
+        day_length_pv is None
+        or day_length_pv.epistemic_state == EpistemicState.UNKNOWN
+        or not isinstance(day_length_pv.value, (int, float))
+    ):
+        raise ValidationError(
+            f"Cannot step until '{target}' because calendar 'day_length' fundamental is unknown"
+        )
+    day_len_s = float(day_length_pv.value)
+    if day_len_s <= 0.0:
+        raise ValidationError("Calendar day_length must be > 0")
+
+    elapsed_s = float(clock.current_tick) * float(clock.seconds_per_tick)
+    if target == "next_day":
+        next_day_index = math.floor(elapsed_s / day_len_s + 1e-9) + 1
+        target_s = next_day_index * day_len_s
+        rem_s = max(0.0, target_s - elapsed_s)
+        return max(1, int(math.ceil(rem_s / float(clock.seconds_per_tick) - 1e-9)))
+
+    # target == "next_season"
+    if (
+        days_per_year_pv is None
+        or days_per_year_pv.epistemic_state == EpistemicState.UNKNOWN
+        or not isinstance(days_per_year_pv.value, (int, float))
+        or seasons_pv is None
+        or seasons_pv.epistemic_state == EpistemicState.UNKNOWN
+        or not isinstance(seasons_pv.value, list)
+        or not seasons_pv.value
+    ):
+        raise ValidationError(
+            "Cannot step until 'next_season' because calendar 'days_per_year' or 'seasons' is unknown"
+        )
+
+    days_per_year = float(days_per_year_pv.value)
+    total_days = elapsed_s / day_len_s
+    year = int(math.floor(total_days / days_per_year))
+    day_in_year = total_days - year * days_per_year
+    if day_in_year >= days_per_year:
+        day_in_year = 0.0
+        year += 1
+
+    seasons = [e for e in seasons_pv.value if isinstance(e, dict)]
+    if len(seasons) <= 1:
+        # Single perennial season -> advance to start of next orbital year
+        target_total_days = (year + 1) * days_per_year
+    else:
+        next_start_in_year: float | None = None
+        for entry in seasons:
+            s_start = float(entry.get("start_day_of_year", 0.0))
+            if s_start > day_in_year + 1e-9 and (
+                next_start_in_year is None or s_start < next_start_in_year
+            ):
+                next_start_in_year = s_start
+        if next_start_in_year is not None:
+            target_total_days = year * days_per_year + next_start_in_year
+        else:
+            first_start = min(float(e.get("start_day_of_year", 0.0)) for e in seasons)
+            target_total_days = (year + 1) * days_per_year + first_start
+
+    rem_s = max(0.0, target_total_days * day_len_s - elapsed_s)
+    return max(1, int(math.ceil(rem_s / float(clock.seconds_per_tick) - 1e-9)))
 
 
 def derive_substream_seed(

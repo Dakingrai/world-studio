@@ -18,6 +18,7 @@ JsonValue = JsonScalar | list[Any] | dict[str, Any]
 class EpistemicState(StrEnum):
     UNKNOWN = "unknown"
     AUTHORED = "authored"
+    SIMULATED = "simulated"
     DERIVED = "derived"
     CONSTRAINED = "constrained"
     PINNED = "pinned"
@@ -88,6 +89,22 @@ class ProvenanceValue(BaseModel):
         return cls(value=value, si_unit=si_unit, epistemic_state=EpistemicState.AUTHORED)
 
     @classmethod
+    def simulated(
+        cls,
+        value: JsonValue,
+        producing_rule_id: str,
+        producing_rule_version: str,
+        si_unit: str | None = None,
+    ) -> ProvenanceValue:
+        return cls(
+            value=value,
+            si_unit=si_unit,
+            epistemic_state=EpistemicState.SIMULATED,
+            producing_rule_id=producing_rule_id,
+            producing_rule_version=producing_rule_version,
+        )
+
+    @classmethod
     def derived(
         cls,
         value: JsonValue,
@@ -139,7 +156,7 @@ class ProvenanceValue(BaseModel):
         """Pin this property to override_value while retaining any underlying simulated value."""
         if self.epistemic_state == EpistemicState.PINNED:
             sim_val = self.simulated_value
-        elif self.epistemic_state == EpistemicState.DERIVED:
+        elif self.epistemic_state in (EpistemicState.DERIVED, EpistemicState.SIMULATED):
             sim_val = self.value
         else:
             sim_val = None
@@ -153,16 +170,25 @@ class ProvenanceValue(BaseModel):
             constraint_note=self.constraint_note,
         )
 
-    def unpin(self) -> ProvenanceValue:
-        """Remove author pin, restoring underlying DERIVED value or reverting to UNKNOWN."""
+    def unpin(
+        self,
+        *,
+        restore_state: EpistemicState = EpistemicState.DERIVED,
+    ) -> ProvenanceValue:
+        """Remove author pin, restoring underlying DERIVED/SIMULATED value or reverting to UNKNOWN."""
         if self.epistemic_state != EpistemicState.PINNED:
             return self
         if self.simulated_value is not None:
+            target_state = (
+                EpistemicState.SIMULATED
+                if restore_state == EpistemicState.SIMULATED
+                else EpistemicState.DERIVED
+            )
             return ProvenanceValue(
                 value=self.simulated_value,
                 si_unit=self.si_unit,
-                epistemic_state=EpistemicState.DERIVED,
-                producing_rule_id=self.producing_rule_id or "derived",
+                epistemic_state=target_state,
+                producing_rule_id=self.producing_rule_id or target_state.value,
                 producing_rule_version=self.producing_rule_version or "0.0.0",
             )
         return ProvenanceValue.unknown(si_unit=self.si_unit)

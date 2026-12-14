@@ -78,8 +78,13 @@ def _apply_clock_payload(ctx: HandlerContext, world_id: str, payload: dict[str, 
         is_paused=bool(payload["is_paused"]),
         prng_seed=int(payload["prng_seed"]),
         prng_step_counter=int(payload["prng_step_counter"]),
-        scheduled_events=list(payload["scheduled_events"]),
+        scheduled_events=list(payload.get("scheduled_events", [])),
         updated_event_seq=ctx.seq,
+        auto_snapshot_interval_ticks=payload.get("auto_snapshot_interval_ticks"),
+        auto_snapshot_keep_recent=int(payload.get("auto_snapshot_keep_recent", 10)),
+        auto_snapshot_keep_one_per_season=bool(
+            payload.get("auto_snapshot_keep_one_per_season", True)
+        ),
     )
 
 
@@ -108,12 +113,36 @@ def _handle_configure_clock(ctx: HandlerContext, cmd: ConfigureClockCommand) -> 
     ctx.repo.get_world(cmd.world_id)
     prev = ctx.repo.get_world_clock(cmd.world_id)
     prev_payload = prev.model_dump(mode="json")
+    if cmd.clear_auto_snapshot_interval and cmd.auto_snapshot_interval_ticks is not None:
+        raise ValidationError(
+            "Cannot set both auto_snapshot_interval_ticks and clear_auto_snapshot_interval=True"
+        )
+    next_interval = (
+        None
+        if cmd.clear_auto_snapshot_interval
+        else (
+            cmd.auto_snapshot_interval_ticks
+            if cmd.auto_snapshot_interval_ticks is not None
+            else prev.auto_snapshot_interval_ticks
+        )
+    )
     next_payload = {
         **prev_payload,
         "seconds_per_tick": (
             cmd.seconds_per_tick if cmd.seconds_per_tick is not None else prev.seconds_per_tick
         ),
         "is_paused": cmd.is_paused if cmd.is_paused is not None else prev.is_paused,
+        "auto_snapshot_interval_ticks": next_interval,
+        "auto_snapshot_keep_recent": (
+            cmd.auto_snapshot_keep_recent
+            if cmd.auto_snapshot_keep_recent is not None
+            else prev.auto_snapshot_keep_recent
+        ),
+        "auto_snapshot_keep_one_per_season": (
+            cmd.auto_snapshot_keep_one_per_season
+            if cmd.auto_snapshot_keep_one_per_season is not None
+            else prev.auto_snapshot_keep_one_per_season
+        ),
     }
     _apply_clock_payload(ctx, cmd.world_id, next_payload)
     return HandlerOutput(
@@ -125,6 +154,11 @@ def _handle_configure_clock(ctx: HandlerContext, cmd: ConfigureClockCommand) -> 
         result_data={
             "seconds_per_tick": next_payload["seconds_per_tick"],
             "is_paused": next_payload["is_paused"],
+            "auto_snapshot_interval_ticks": next_payload["auto_snapshot_interval_ticks"],
+            "auto_snapshot_keep_recent": next_payload["auto_snapshot_keep_recent"],
+            "auto_snapshot_keep_one_per_season": next_payload[
+                "auto_snapshot_keep_one_per_season"
+            ],
         },
     )
 

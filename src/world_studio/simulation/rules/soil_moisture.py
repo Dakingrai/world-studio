@@ -92,7 +92,10 @@ def _resolve_rainfall_at_clock(ctx: RuleReadContext) -> _ResolvedRainfallState:
                 if day_len_s > 0.0 and days_per_year > 0.0:
                     elapsed_s = float(ctx.clock.current_tick) * float(ctx.clock.seconds_per_tick)
                     total_days = elapsed_s / day_len_s
-                    orbital_day = total_days - math.floor(total_days / days_per_year) * days_per_year
+                    raw_day = total_days - math.floor(total_days / days_per_year) * days_per_year
+                    orbital_day = float(math.floor(raw_day + 1e-9))
+                    if orbital_day >= days_per_year:
+                        orbital_day = 0.0
 
             if amp > 0.0:
                 if not peak_bind.is_bound:
@@ -216,6 +219,98 @@ def _compact_seepage_kernel(
         return 0.0
     raw_f = (math.exp(-dist_m / max(decay_m, 1e-6)) - tail) / denom
     return float(boost * min(max(raw_f, 0.0), 1.0))
+
+
+def sample_seasonal_point_moistures(
+    ctx: RuleReadContext,
+    x_m: float,
+    y_m: float,
+    sample_days: np.ndarray,
+) -> np.ndarray | None:
+    """Evaluate unpinned seasonal soil moisture across orbital sample_days at (x_m, y_m).
+
+    Returns None when rainfall seasonality is unbound/zero, inputs are unknown, or soil_moisture
+    is PINNED at (x_m, y_m) (in which case callers use the single effective raster sample).
+    """
+    cx, cy, col, row = world_to_chunk_cell(x_m, y_m, ctx.chunk_size_m, CELL_SIZE_M)
+    if not ctx.is_chunk_active(cx, cy):
+        return None
+    cell_x, cell_y = chunk_cell_center(cx, cy, col, row, ctx.chunk_size_m, CELL_SIZE_M)
+
+    sm_state, _, _ = ctx.sample_effective_raster_point("soil_moisture", cell_x, cell_y)
+    if sm_state == EpistemicState.PINNED:
+        return None
+
+    elev_state, elev_val, _ = ctx.sample_effective_raster_point("elevation", cell_x, cell_y)
+    if elev_state == EpistemicState.UNKNOWN or elev_val is None:
+        return None
+
+    rain_state = _resolve_rainfall_at_clock(ctx)
+    if (
+        not rain_state.ready
+        or not rain_state.seasonality_declared
+        or not isinstance(rain_state.amp_bind.provenance.value, (int, float))
+    ):
+        return None
+    amp = float(rain_state.amp_bind.provenance.value)
+    if amp <= 0.0 or not rain_state.peak_bind.is_known or not rain_state.days_yr_bind.is_known:
+        return None
+
+    rc_map = {rc.rule_id: rc for rc in ctx.repo.list_rule_configs(ctx.world_id)}
+    sm_rc = rc_map.get("env.soil_moisture")
+    sm_rule = SoilMoistureRule()
+    sm_params = sm_rule.resolve_parameters(sm_rc.parameters if sm_rc is not None else None)
+    halo_m = sm_rule.effective_halo_meters(sm_rc.parameters if sm_rc is not None else None)
+
+    n = int(round(ctx.chunk_size_m / CELL_SIZE_M))
+    elev_pad, h = ctx.get_halo_padded_raster(
+        "elevation",
+        cx=cx,
+        cy=cy,
+        target_cell_size_m=CELL_SIZE_M,
+        halo_meters=CELL_SIZE_M,
+    )
+    _, _, slope_grid = _compute_masked_slope_grid(
+        elev_pad.values,
+        elev_pad.valid,
+        halo_cells=h,
+        interior_n=n,
+        cell_size_m=CELL_SIZE_M,
+    )
+    slope = float(slope_grid[row, col])
+
+    nearest_dist = math.inf
+    water_archetypes = list_archetypes_with_role(ctx, ArchetypeRole.SURFACE_WATER)
+    if water_archetypes and halo_m > 0.0:
+        search_bbox = chunk_bounds(cx, cy, ctx.chunk_size_m).expanded(halo_m)
+        for cand in ctx.query_spatial_instances(search_bbox):
+            ok, _ = match_surface_water_instance(ctx, cand)
+            if ok and cand.geometry is not None:
+                d = distance_point_to_geometry(cell_x, cell_y, cand.geometry)
+                if d < nearest_dist:
+                    nearest_dist = d
+
+    ref_rain = float(sm_params["reference_rainfall_m"])
+    max_sat_ratio = float(sm_params["max_rainfall_saturation_ratio"])
+    rain_w = float(sm_params["rainfall_weight"])
+    boost = float(sm_params["water_seepage_boost"])
+    decay_m = float(sm_params["seepage_decay_m"])
+    drain_k = float(sm_params["slope_drainage_factor"])
+
+    seepage_val = float(
+        _compact_seepage_kernel(nearest_dist, halo_m=halo_m, decay_m=decay_m, boost=boost)
+    )
+    drainage_penalty = drain_k * (slope / (1.0 + slope))
+
+    mean_rain_m = float(rain_state.rain_bind.provenance.value)  # type: ignore[arg-type]
+    wet_peak = float(rain_state.peak_bind.provenance.value)  # type: ignore[arg-type]
+    days_yr = float(rain_state.days_yr_bind.provenance.value)  # type: ignore[arg-type]
+
+    phases = 2.0 * math.pi * (sample_days - wet_peak) / days_yr
+    mults = np.maximum(0.0, 1.0 + amp * np.cos(phases))
+    eff_rains = mean_rain_m * mults
+    rain_terms = rain_w * np.minimum(max_sat_ratio, eff_rains / max(ref_rain, 1e-6))
+    return np.clip(rain_terms + seepage_val - drainage_penalty, 0.0, 1.0)
 
 
 class SoilMoistureRule(RulePlugin):

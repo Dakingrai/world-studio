@@ -140,14 +140,25 @@ def upsert_world_clock(
     is_paused: bool,
     prng_seed: int,
     prng_step_counter: int,
-    scheduled_events: list[dict[str, Any]],
+    scheduled_events: list[Any],
     updated_event_seq: int,
+    auto_snapshot_interval_ticks: int | None = None,
+    auto_snapshot_keep_recent: int = 10,
+    auto_snapshot_keep_one_per_season: bool = True,
 ) -> None:
     conn = _check_tx(tx)
-    prng_json = canonical_json_dumps(
-        {"prng_seed": prng_seed, "prng_step_counter": prng_step_counter}
-    )
-    sched_json = canonical_json_dumps(scheduled_events)
+    prng_payload: dict[str, Any] = {
+        "prng_seed": prng_seed,
+        "prng_step_counter": prng_step_counter,
+        "auto_snapshot_interval_ticks": auto_snapshot_interval_ticks,
+        "auto_snapshot_keep_recent": auto_snapshot_keep_recent,
+        "auto_snapshot_keep_one_per_season": auto_snapshot_keep_one_per_season,
+    }
+    prng_json = canonical_json_dumps(prng_payload)
+    norm_sched = [
+        ev.model_dump(mode="json") if hasattr(ev, "model_dump") else ev for ev in scheduled_events
+    ]
+    sched_json = canonical_json_dumps(norm_sched)
     conn.execute(
         """
         INSERT INTO world_clock (
@@ -996,14 +1007,16 @@ def insert_snapshot(
     canonical_root_sha256: str,
     state_bundle: dict[str, Any],
     created_at: str,
+    is_auto: bool = False,
+    season_key: str | None = None,
 ) -> None:
     conn = _check_tx(tx)
     conn.execute(
         """
         INSERT INTO snapshots (
             world_id, snapshot_id, label, description, event_seq, world_tick,
-            canonical_root_sha256, state_bundle_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            is_auto, season_key, canonical_root_sha256, state_bundle_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             world_id,
@@ -1012,11 +1025,30 @@ def insert_snapshot(
             description,
             event_seq,
             world_tick,
+            int(is_auto),
+            season_key,
             canonical_root_sha256,
             canonical_json_dumps(state_bundle),
             created_at,
         ),
     )
+
+
+def delete_snapshots_by_ids(
+    tx: WriteTransaction, *, world_id: str, snapshot_ids: list[str]
+) -> int:
+    """Prune specific auto-snapshot rows under ADR-004 retention policy."""
+    if not snapshot_ids:
+        return 0
+    conn = _check_tx(tx)
+    deleted = 0
+    for sid in snapshot_ids:
+        cur = conn.execute(
+            "DELETE FROM snapshots WHERE world_id = ? AND snapshot_id = ? AND is_auto = 1",
+            (world_id, sid),
+        )
+        deleted += cur.rowcount
+    return deleted
 
 
 def wipe_mutable_world_working_state_for_restore(tx: WriteTransaction, *, world_id: str) -> None:

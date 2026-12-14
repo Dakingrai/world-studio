@@ -23,6 +23,7 @@ def test_unknown_provenance_requires_none_value() -> None:
 def test_non_unknown_provenance_requires_value() -> None:
     for state in (
         EpistemicState.AUTHORED,
+        EpistemicState.SIMULATED,
         EpistemicState.DERIVED,
         EpistemicState.CONSTRAINED,
         EpistemicState.PINNED,
@@ -82,6 +83,23 @@ def test_pin_and_unpin_preserve_simulated_value() -> None:
     reverted = manual_pin.unpin()
     assert reverted.epistemic_state == EpistemicState.UNKNOWN
     assert reverted.value is None
+
+    # Pinning and unpinning a stateful SIMULATED property preserves and restores SIMULATED
+    sim = ProvenanceValue.simulated(
+        16.5,
+        producing_rule_id="bio.aging_and_spoilage",
+        producing_rule_version="1.0.0",
+        si_unit="yr",
+    )
+    assert sim.epistemic_state == EpistemicState.SIMULATED
+    sim_pinned = sim.pin(18.0)
+    assert sim_pinned.epistemic_state == EpistemicState.PINNED
+    assert sim_pinned.value == 18.0
+    assert sim_pinned.simulated_value == 16.5
+    sim_unpinned = sim_pinned.unpin(restore_state=EpistemicState.SIMULATED)
+    assert sim_unpinned.epistemic_state == EpistemicState.SIMULATED
+    assert sim_unpinned.value == 16.5
+    assert sim_unpinned.producing_rule_id == "bio.aging_and_spoilage"
 
 
 def test_normalize_utc_iso_formats_to_z_microseconds() -> None:

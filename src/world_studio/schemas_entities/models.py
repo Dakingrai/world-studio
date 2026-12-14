@@ -22,6 +22,7 @@ from world_studio.schemas_entities.semantics import (
     ROLE_CONTRACTS,
     ArchetypeRole,
     FieldSemantic,
+    RelationshipSemantic,
 )
 from world_studio.schemas_entities.units import is_canonical_si_unit, is_compatible_unit
 
@@ -116,6 +117,14 @@ class SpatialGeometrySpec(BaseModel):
         return self
 
 
+class RelationshipSpec(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    name: str = Field(pattern=r"^[a-z][a-z0-9_:-]*$")
+    semantics: RelationshipSemantic | None = None
+    description: str = ""
+
+
 class ArchetypeSpec(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
@@ -126,8 +135,22 @@ class ArchetypeSpec(BaseModel):
     roles: list[ArchetypeRole] = Field(default_factory=list)
     definition_fields: list[FieldSpec] = Field(default_factory=list)
     instance_fields: list[FieldSpec] = Field(default_factory=list)
+    relationships: list[RelationshipSpec] = Field(default_factory=list)
     allowed_relationships: list[str] = Field(default_factory=list)
     geometry: SpatialGeometrySpec = Field(default_factory=SpatialGeometrySpec)
+
+    def declared_outgoing_relationship_names(self) -> set[str] | None:
+        """Return explicit outgoing relationship allowlist if declared, or None when open."""
+        if not self.relationships and not self.allowed_relationships:
+            return None
+        return {r.name for r in self.relationships} | set(self.allowed_relationships)
+
+    def relationship_semantic_for(self, rel_type: str) -> RelationshipSemantic | None:
+        """Resolve declared RelationshipSemantic for rel_type with zero string name-guessing."""
+        for r in self.relationships:
+            if r.name == rel_type:
+                return r.semantics
+        return None
 
     @model_validator(mode="after")
     def _validate_kind_constraints(self) -> ArchetypeSpec:
@@ -158,6 +181,10 @@ class ArchetypeSpec(BaseModel):
 
         if len(self.roles) != len(set(self.roles)):
             raise ValueError(f"Duplicate roles in archetype '{self.archetype_id}'")
+
+        rel_names = [r.name for r in self.relationships]
+        if len(rel_names) != len(set(rel_names)):
+            raise ValueError(f"Duplicate relationships in archetype '{self.archetype_id}'")
 
         def_sems = [f.semantics for f in self.definition_fields if f.semantics is not None]
         inst_sems = [f.semantics for f in self.instance_fields if f.semantics is not None]
@@ -488,6 +515,8 @@ class SnapshotRecord(BaseModel):
     description: str = ""
     event_seq: int
     world_tick: int
+    is_auto: bool = False
+    season_key: str | None = None
     canonical_root_sha256: str
     state_bundle: dict[str, Any]
     created_at: str

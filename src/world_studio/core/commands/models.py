@@ -45,7 +45,7 @@ class CreateWorldCommand(BaseCommand):
     description: str = ""
     chunk_size_m: float = 256.0
     prng_seed: int = 1
-    seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+    seconds_per_tick: float = Field(default=86400.0, gt=0.0)
 
 
 class StepClockCommand(BaseCommand):
@@ -59,6 +59,10 @@ class ConfigureClockCommand(BaseCommand):
     world_id: str
     seconds_per_tick: float | None = Field(default=None, gt=0.0)
     is_paused: bool | None = None
+    auto_snapshot_interval_ticks: int | None = Field(default=None, ge=1)
+    clear_auto_snapshot_interval: bool = False
+    auto_snapshot_keep_recent: int | None = Field(default=None, ge=1)
+    auto_snapshot_keep_one_per_season: bool | None = None
 
 
 # ============================================================================
@@ -355,6 +359,40 @@ class ApplyDerivedSimulationCommand(BaseCommand):
     output_sha256: str
 
 
+class StatefulInstanceMutationInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    instance_id: str
+    properties: dict[str, ProvenanceValue]
+
+
+class StatefulRuleWarningBatch(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    rule_id: str
+    replace_for_rule: bool = True
+    warnings: list[ConsistencyWarningInput] = Field(default_factory=list)
+
+
+class ApplyStatefulTickCommand(BaseCommand):
+    """Atomically commits one validated stateful world-clock tick via CommandBus (ADR-004 / ADR-005)."""
+
+    command_type: str = "ApplyStatefulTick"
+    actor_kind: Literal["author", "simulation", "system"] = "simulation"
+    world_id: str
+    next_tick: int = Field(ge=1)
+    next_prng_step_counter: int = Field(ge=1)
+    derived_layers: list[DerivedLayerUpsertInput] = Field(default_factory=list)
+    derived_chunk_outputs: list[DerivedChunkCacheInput] = Field(default_factory=list)
+    derived_rule_id: str | None = None
+    derived_rule_version: str | None = None
+    derived_params_sha256: str | None = None
+    instance_mutations: list[StatefulInstanceMutationInput] = Field(default_factory=list)
+    warning_batches: list[StatefulRuleWarningBatch] = Field(default_factory=list)
+    proposal_outcomes: list[dict[str, Any]] = Field(default_factory=list)
+    rule_snapshots: list[RuleExecutionSnapshot] = Field(default_factory=list)
+
+
 # ============================================================================
 # UNDO, REDO, SNAPSHOTS & BRANCHING COMMANDS (ADR-001)
 # ============================================================================
@@ -374,6 +412,8 @@ class CreateSnapshotCommand(BaseCommand):
     snapshot_id: str | None = None
     label: str = Field(min_length=1)
     description: str = ""
+    is_auto: bool = False
+    season_key: str | None = None
 
 
 class RestoreSnapshotCommand(BaseCommand):

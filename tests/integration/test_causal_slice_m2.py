@@ -130,7 +130,6 @@ instance_fields:
     label: Channel Width
     field_type: float
     si_unit: m
-    semantics: water_channel_width
     min_value: 0.1
 """
 

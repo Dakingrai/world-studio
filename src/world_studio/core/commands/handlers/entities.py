@@ -27,14 +27,10 @@ from world_studio.core.types import EpistemicState, PlanarGeometry, ProvenanceVa
 from world_studio.schemas_entities.migration import validate_same_schema_instance_migration
 from world_studio.schemas_entities.models import (
     ArchetypeKind,
-    FieldSpec,
     InstanceRecord,
     RelationshipRecord,
 )
-from world_studio.schemas_entities.semantics import (
-    SETTLEMENT_RELATIONSHIP_ROLE_CONTRACTS,
-    FieldSemantic,
-)
+from world_studio.schemas_entities.semantics import FieldSemantic
 from world_studio.schemas_entities.validator import (
     coerce_single_field_value,
     reconcile_singleton_astronomy_seasons,
@@ -48,55 +44,121 @@ def _slugify(text: str) -> str:
     return slug or "definition"
 
 
-def _resolve_world_permitted_power_sources(
-    ctx: HandlerContext, world_id: str
-) -> tuple[list[str] | None, str | None]:
-    """Return (permitted_list, source_label) when a world singleton authors permitted_power_sources."""
-    for sing in ctx.repo.list_instances(world_id, only_singletons=True):
+_CAPABILITY_RULE_ID = "capability.power_source"
+
+
+def refresh_world_capability_warnings(ctx: HandlerContext, world_id: str) -> None:
+    """Surface non-blocking CAPABILITY_POWER_SOURCE_MISMATCH warnings without blocking author edits (ADR-005)."""
+    _writers.delete_consistency_warnings_for_rule(
+        ctx.tx, world_id=world_id, rule_id=_CAPABILITY_RULE_ID
+    )
+    permitted: list[str] | None = None
+    source_label = ""
+    for sing in sorted(
+        ctx.repo.list_instances(world_id, only_singletons=True), key=lambda s: s.archetype_id
+    ):
         try:
-            arch = ctx.repo.get_archetype(world_id, sing.archetype_id, sing.archetype_version)
+            s_arch = ctx.repo.get_archetype(world_id, sing.archetype_id, sing.archetype_version)
         except NotFoundError:
             continue
-        for f in arch.spec.instance_fields:
-            if f.semantics == FieldSemantic.PERMITTED_POWER_SOURCES:
-                pv = sing.properties.get(f.name)
+        for sf in s_arch.spec.instance_fields:
+            if sf.semantics == FieldSemantic.PERMITTED_POWER_SOURCES:
+                pv = sing.properties.get(sf.name)
                 if (
                     pv is not None
                     and pv.epistemic_state != EpistemicState.UNKNOWN
                     and isinstance(pv.value, list)
                 ):
-                    return (
-                        [str(x) for x in pv.value],
-                        f"{arch.archetype_id}@v{arch.archetype_version}.{f.name}",
-                    )
-    return None, None
+                    permitted = [str(x) for x in pv.value]
+                    source_label = f"{s_arch.archetype_id}@v{s_arch.archetype_version}.{sf.name}"
+                    break
+        if permitted is not None:
+            break
 
-
-def _enforce_world_permitted_power_sources(
-    ctx: HandlerContext,
-    world_id: str,
-    fields: list[FieldSpec],
-    props: dict[str, ProvenanceValue],
-) -> None:
-    power_fields = [f for f in fields if f.semantics == FieldSemantic.POWER_SOURCE]
-    if not power_fields:
-        return
-    permitted, source_label = _resolve_world_permitted_power_sources(ctx, world_id)
     if permitted is None:
         return
     allowed_set = set(permitted)
-    for f in power_fields:
-        pv = props.get(f.name)
-        if (
-            pv is not None
-            and pv.epistemic_state != EpistemicState.UNKNOWN
-            and isinstance(pv.value, str)
-            and pv.value not in allowed_set
-        ):
-            raise ValidationError(
-                f"Power source {pv.value!r} on field '{f.name}' is not allowed by world "
-                f"permitted_power_sources ({source_label}: {permitted})"
-            )
+
+    for defn in ctx.repo.list_definitions(world_id, include_archived=False, include_retracted=False):
+        try:
+            d_arch = ctx.repo.get_archetype(world_id, defn.archetype_id, defn.archetype_version)
+        except NotFoundError:
+            continue
+        for df in d_arch.spec.definition_fields:
+            if df.semantics == FieldSemantic.POWER_SOURCE:
+                pv = defn.properties.get(df.name)
+                if (
+                    pv is not None
+                    and pv.epistemic_state != EpistemicState.UNKNOWN
+                    and isinstance(pv.value, str)
+                    and pv.value not in allowed_set
+                ):
+                    target_key = f"{defn.definition_id}@v{defn.definition_version}"
+                    _writers.upsert_consistency_warning(
+                        ctx.tx,
+                        world_id=world_id,
+                        warning_id=f"warn_cap_def_{defn.definition_id}_v{defn.definition_version}_{df.name}",
+                        rule_id=_CAPABILITY_RULE_ID,
+                        severity="warning",
+                        target_kind="definition",
+                        target_id=target_key,
+                        x_m=None,
+                        y_m=None,
+                        code="CAPABILITY_POWER_SOURCE_MISMATCH",
+                        message=(
+                            f"Definition '{defn.name}' (v{defn.definition_version}) uses power_source "
+                            f"{pv.value!r}, outside world permitted_power_sources {permitted} ({source_label})."
+                        ),
+                        details={
+                            "power_source": pv.value,
+                            "permitted_power_sources": permitted,
+                            "singleton_source": source_label,
+                            "field_name": df.name,
+                        },
+                        computed_at_event_seq=ctx.seq,
+                    )
+
+    for inst in ctx.repo.list_instances(world_id, only_singletons=False):
+        if inst.is_singleton:
+            continue
+        try:
+            i_arch = ctx.repo.get_archetype(world_id, inst.archetype_id, inst.archetype_version)
+        except NotFoundError:
+            continue
+        for inf in i_arch.spec.instance_fields:
+            if inf.semantics == FieldSemantic.POWER_SOURCE:
+                pv = inst.properties.get(inf.name)
+                if (
+                    pv is not None
+                    and pv.epistemic_state != EpistemicState.UNKNOWN
+                    and isinstance(pv.value, str)
+                    and pv.value not in allowed_set
+                ):
+                    x_m = float(inst.geometry.coordinates[0]) if (inst.geometry and inst.geometry.geometry_type.value == "Point") else None
+                    y_m = float(inst.geometry.coordinates[1]) if (inst.geometry and inst.geometry.geometry_type.value == "Point") else None
+                    _writers.upsert_consistency_warning(
+                        ctx.tx,
+                        world_id=world_id,
+                        warning_id=f"warn_cap_inst_{inst.instance_id}_{inf.name}",
+                        rule_id=_CAPABILITY_RULE_ID,
+                        severity="warning",
+                        target_kind="instance",
+                        target_id=inst.instance_id,
+                        x_m=x_m,
+                        y_m=y_m,
+                        code="CAPABILITY_POWER_SOURCE_MISMATCH",
+                        message=(
+                            f"Instance '{inst.name}' uses power_source {pv.value!r}, outside world "
+                            f"permitted_power_sources {permitted} ({source_label})."
+                        ),
+                        details={
+                            "power_source": pv.value,
+                            "permitted_power_sources": permitted,
+                            "singleton_source": source_label,
+                            "field_name": inf.name,
+                        },
+                        computed_at_event_seq=ctx.seq,
+                    )
 
 
 # ============================================================================
@@ -127,6 +189,7 @@ def _apply_definition_status_payload(
         updated_event_seq=ctx.seq,
         updated_at=ctx.timestamp,
     )
+    refresh_world_capability_warnings(ctx, world_id)
 
 
 def _handle_create_definition(ctx: HandlerContext, cmd: CreateDefinitionCommand) -> HandlerOutput:
@@ -145,9 +208,6 @@ def _handle_create_definition(ctx: HandlerContext, cmd: CreateDefinitionCommand)
         arch.spec.definition_fields,
         cmd.properties,
         enforce_required=True,
-    )
-    _enforce_world_permitted_power_sources(
-        ctx, cmd.world_id, arch.spec.definition_fields, validated_props
     )
     slug = cmd.slug or _slugify(cmd.name)
 
@@ -174,6 +234,7 @@ def _handle_create_definition(ctx: HandlerContext, cmd: CreateDefinitionCommand)
         updated_event_seq=ctx.seq,
         updated_at=ctx.timestamp,
     )
+    refresh_world_capability_warnings(ctx, cmd.world_id)
 
     fwd = {
         "definition_id": def_id,
@@ -216,9 +277,6 @@ def _handle_update_definition(ctx: HandlerContext, cmd: UpdateDefinitionCommand)
         existing=latest.properties,
         enforce_required=True,
     )
-    _enforce_world_permitted_power_sources(
-        ctx, cmd.world_id, arch.spec.definition_fields, merged_props
-    )
     new_version = ctx.repo.max_definition_version(cmd.world_id, cmd.definition_id) + 1
     new_name = cmd.name.strip() if cmd.name is not None else latest.name
     new_slug = cmd.slug if cmd.slug is not None else latest.slug
@@ -246,6 +304,7 @@ def _handle_update_definition(ctx: HandlerContext, cmd: UpdateDefinitionCommand)
         updated_event_seq=ctx.seq,
         updated_at=ctx.timestamp,
     )
+    refresh_world_capability_warnings(ctx, cmd.world_id)
 
     fwd = {
         "definition_id": cmd.definition_id,
@@ -354,6 +413,9 @@ def _apply_instance_snapshot_payload(
         geometry=geom,
         updated_event_seq=ctx.seq,
     )
+    for rel_payload in payload.get("cascaded_relationships", ()):
+        _apply_relationship_payload(ctx, world_id, dict(rel_payload))
+    refresh_world_capability_warnings(ctx, world_id)
 
 
 def _handle_upsert_singleton_instance(
@@ -465,9 +527,6 @@ def _handle_create_instance(ctx: HandlerContext, cmd: CreateInstanceCommand) -> 
         cmd.properties,
         enforce_required=True,
     )
-    _enforce_world_permitted_power_sources(
-        ctx, cmd.world_id, arch.spec.instance_fields, validated_props
-    )
 
     instance_id = cmd.instance_id or new_id("inst")
     try:
@@ -526,9 +585,6 @@ def _handle_update_instance(ctx: HandlerContext, cmd: UpdateInstanceCommand) -> 
         if cmd.properties is not None
         else inst.properties
     )
-    _enforce_world_permitted_power_sources(
-        ctx, cmd.world_id, arch.spec.instance_fields, new_props
-    )
     new_name = cmd.name.strip() if cmd.name is not None else inst.name
 
     inv = _serialize_instance_snapshot(inst)
@@ -551,15 +607,34 @@ def _handle_update_instance(ctx: HandlerContext, cmd: UpdateInstanceCommand) -> 
 
 def _handle_delete_instance(ctx: HandlerContext, cmd: DeleteInstanceCommand) -> HandlerOutput:
     inst = ctx.repo.get_instance(cmd.world_id, cmd.instance_id)
-    inv = _serialize_instance_snapshot(inst)
-    fwd = {**inv, "is_deleted": True, "geometry": None}
+    incident_rels = [
+        rel
+        for rel in ctx.repo.list_relationships(cmd.world_id, include_deleted=False)
+        if (rel.source_kind == "instance" and rel.source_id == inst.instance_id)
+        or (rel.target_kind == "instance" and rel.target_id == inst.instance_id)
+    ]
+    inv = {
+        **_serialize_instance_snapshot(inst),
+        "cascaded_relationships": [_serialize_relationship(rel) for rel in incident_rels],
+    }
+    fwd = {
+        **inv,
+        "is_deleted": True,
+        "geometry": None,
+        "cascaded_relationships": [
+            {**_serialize_relationship(rel), "is_deleted": True} for rel in incident_rels
+        ],
+    }
     _apply_instance_snapshot_payload(ctx, cmd.world_id, fwd)
+    targets = [f"instance:{inst.instance_id}"] + [
+        f"relationship:{rel.relationship_id}" for rel in incident_rels
+    ]
     return HandlerOutput(
         world_id=cmd.world_id,
         forward_payload=fwd,
         inverse_payload=inv,
         undoable=True,
-        affected_targets=[f"instance:{inst.instance_id}"],
+        affected_targets=targets,
         result_data={"instance_id": inst.instance_id, "is_deleted": True},
     )
 
@@ -627,10 +702,6 @@ def _handle_pin_instance_property(
     new_props[cmd.field_name] = pinned_pv
     if inst.is_singleton:
         new_props = reconcile_singleton_astronomy_seasons(arch.spec.instance_fields, new_props)
-    else:
-        _enforce_world_permitted_power_sources(
-            ctx, cmd.world_id, arch.spec.instance_fields, new_props
-        )
 
     inv = _serialize_instance_snapshot(inst)
     fwd = {
@@ -661,8 +732,15 @@ def _handle_unpin_instance_property(
             f"Field '{cmd.field_name}' not found on instance '{inst.instance_id}'"
         )
 
+    fields_by_name = {f.name: f for f in arch.spec.instance_fields}
+    field = fields_by_name.get(cmd.field_name)
+    restore_state = (
+        EpistemicState.DERIVED
+        if (field is not None and field.derived_by_rule is not None)
+        else EpistemicState.SIMULATED
+    )
     new_props = dict(inst.properties)
-    new_props[cmd.field_name] = inst.properties[cmd.field_name].unpin()
+    new_props[cmd.field_name] = inst.properties[cmd.field_name].unpin(restore_state=restore_state)
     if inst.is_singleton:
         new_props = reconcile_singleton_astronomy_seasons(arch.spec.instance_fields, new_props)
 
@@ -769,83 +847,63 @@ def _apply_relationship_payload(
     )
 
 
+def _resolve_relationship_endpoint(
+    ctx: HandlerContext,
+    world_id: str,
+    endpoint_kind: str,
+    endpoint_id: str,
+    label: str,
+) -> InstanceRecord | None:
+    """Enforce Structural reference validity (ADR-005 §2.1): endpoints must exist in world_id."""
+    if endpoint_kind == "world":
+        if endpoint_id != world_id:
+            raise ValidationError(
+                f"Relationship {label} world '{endpoint_id}' does not match world '{world_id}'"
+            )
+        ctx.repo.get_world(world_id)
+        return None
+    if endpoint_kind == "instance":
+        try:
+            return ctx.repo.get_instance(world_id, endpoint_id)
+        except NotFoundError as exc:
+            raise ValidationError(
+                f"Relationship {label} instance '{endpoint_id}' does not exist in world '{world_id}'"
+            ) from exc
+    if endpoint_kind == "definition":
+        try:
+            ctx.repo.get_definition(world_id, endpoint_id)
+        except NotFoundError as exc:
+            raise ValidationError(
+                f"Relationship {label} definition '{endpoint_id}' does not exist in world '{world_id}'"
+            ) from exc
+        return None
+    if endpoint_kind == "rule":
+        if not endpoint_id.strip():
+            raise ValidationError(f"Relationship {label} rule id cannot be empty")
+        return None
+    raise ValidationError(f"Unsupported relationship {label} kind '{endpoint_kind}'")
+
+
 def _validate_relationship_constraints(
     ctx: HandlerContext, cmd: CreateRelationshipCommand
 ) -> None:
-    if cmd.rel_type == "parent_of":
-        if cmd.source_kind == cmd.target_kind and cmd.source_id == cmd.target_id:
-            raise ValidationError(
-                f"Invalid 'parent_of' relationship: '{cmd.source_id}' cannot be parent of itself"
-            )
-        # Check directed cycle: would adding source_id -> target_id create a cycle?
-        children_by_parent: dict[str, set[str]] = {}
-        for rel in ctx.repo.list_relationships(cmd.world_id):
-            if rel.rel_type == "parent_of":
-                children_by_parent.setdefault(rel.source_id, set()).add(rel.target_id)
-        visited: set[str] = set()
-        stack = [cmd.target_id]
-        while stack:
-            cur = stack.pop()
-            if cur == cmd.source_id:
-                raise ValidationError(
-                    f"Kinship 'parent_of' cycle detected between '{cmd.source_id}' and '{cmd.target_id}'"
-                )
-            if cur not in visited:
-                visited.add(cur)
-                stack.extend(children_by_parent.get(cur, ()))
-
-    src_inst: InstanceRecord | None = None
-    tgt_inst: InstanceRecord | None = None
-    if cmd.source_kind == "instance":
-        try:
-            src_inst = ctx.repo.get_instance(cmd.world_id, cmd.source_id)
-        except NotFoundError:
-            src_inst = None
-    if cmd.target_kind == "instance":
-        try:
-            tgt_inst = ctx.repo.get_instance(cmd.world_id, cmd.target_id)
-        except NotFoundError:
-            tgt_inst = None
+    src_inst = _resolve_relationship_endpoint(
+        ctx, cmd.world_id, cmd.source_kind, cmd.source_id, "source"
+    )
+    _resolve_relationship_endpoint(
+        ctx, cmd.world_id, cmd.target_kind, cmd.target_id, "target"
+    )
 
     if src_inst is not None:
         src_arch = ctx.repo.get_archetype(
             cmd.world_id, src_inst.archetype_id, src_inst.archetype_version
         )
-        if (
-            src_arch.spec.allowed_relationships
-            and cmd.rel_type not in src_arch.spec.allowed_relationships
-        ):
+        declared_out = src_arch.spec.declared_outgoing_relationship_names()
+        if declared_out is not None and cmd.rel_type not in declared_out:
             raise ValidationError(
-                f"Relationship '{cmd.rel_type}' is not in allowed_relationships "
-                f"{src_arch.spec.allowed_relationships} of archetype '{src_arch.archetype_id}'"
+                f"Relationship '{cmd.rel_type}' is not in declared outgoing relationships "
+                f"{sorted(declared_out)} of archetype '{src_arch.archetype_id}'"
             )
-
-    if cmd.rel_type in SETTLEMENT_RELATIONSHIP_ROLE_CONTRACTS:
-        expected_src_role, expected_tgt_role = SETTLEMENT_RELATIONSHIP_ROLE_CONTRACTS[cmd.rel_type]
-        if cmd.source_kind != "instance" or cmd.target_kind != "instance":
-            raise ValidationError(
-                f"Relationship '{cmd.rel_type}' requires instance -> instance endpoints"
-            )
-        if src_inst is not None:
-            src_arch = ctx.repo.get_archetype(
-                cmd.world_id, src_inst.archetype_id, src_inst.archetype_version
-            )
-            if expected_src_role not in src_arch.spec.roles:
-                raise ValidationError(
-                    f"Relationship '{cmd.rel_type}' requires source archetype role "
-                    f"'{expected_src_role.value}', but '{src_arch.archetype_id}' has "
-                    f"{[r.value for r in src_arch.spec.roles]}"
-                )
-        if tgt_inst is not None:
-            tgt_arch = ctx.repo.get_archetype(
-                cmd.world_id, tgt_inst.archetype_id, tgt_inst.archetype_version
-            )
-            if expected_tgt_role not in tgt_arch.spec.roles:
-                raise ValidationError(
-                    f"Relationship '{cmd.rel_type}' requires target archetype role "
-                    f"'{expected_tgt_role.value}', but '{tgt_arch.archetype_id}' has "
-                    f"{[r.value for r in tgt_arch.spec.roles]}"
-                )
 
 
 def _handle_create_relationship(

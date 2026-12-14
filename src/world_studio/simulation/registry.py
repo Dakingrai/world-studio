@@ -8,6 +8,7 @@ from world_studio.schemas_entities.semantics import (
     ROLE_CONTRACTS,
     ArchetypeRole,
     FieldSemantic,
+    RelationshipSemantic,
 )
 from world_studio.schemas_entities.units import is_canonical_si_unit
 from world_studio.simulation.plugin import RulePlugin
@@ -54,6 +55,13 @@ def _validate_plugin_contracts(plugin: RulePlugin) -> None:
                 raise ValidationError(
                     f"Rule '{rid}' definition_role '{in_ref.key}' does not support definitions"
                 )
+        elif in_ref.kind == "relationship_semantic":
+            try:
+                RelationshipSemantic(in_ref.key)
+            except ValueError as exc:
+                raise ValidationError(
+                    f"Rule '{rid}' declares unknown relationship_semantic '{in_ref.key}'"
+                ) from exc
 
     for out_ref in meta.outputs:
         if out_ref.kind in ("raster_layer", "raster_layer_prefix"):

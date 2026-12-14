@@ -23,7 +23,7 @@ CREATE TABLE IF NOT EXISTS worlds (
 CREATE TABLE IF NOT EXISTS world_clock (
     world_id              TEXT PRIMARY KEY REFERENCES worlds(world_id),
     current_tick          INTEGER NOT NULL DEFAULT 0 CHECK (current_tick >= 0),
-    seconds_per_tick      REAL NOT NULL DEFAULT 3600.0 CHECK (seconds_per_tick > 0.0),
+    seconds_per_tick      REAL NOT NULL DEFAULT 86400.0 CHECK (seconds_per_tick > 0.0),
     is_paused             INTEGER NOT NULL DEFAULT 1 CHECK (is_paused IN (0, 1)),
     prng_state_json       TEXT NOT NULL,
     scheduled_events_json TEXT NOT NULL DEFAULT '[]',
@@ -356,6 +356,8 @@ CREATE TABLE IF NOT EXISTS snapshots (
     description           TEXT NOT NULL DEFAULT '',
     event_seq             INTEGER NOT NULL,
     world_tick            INTEGER NOT NULL,
+    is_auto               INTEGER NOT NULL DEFAULT 0 CHECK (is_auto IN (0, 1)),
+    season_key            TEXT,
     canonical_root_sha256 TEXT NOT NULL,
     state_bundle_json     TEXT NOT NULL,
     created_at            TEXT NOT NULL,
@@ -365,6 +367,16 @@ CREATE TABLE IF NOT EXISTS snapshots (
 
 
 def initialize_database(db: Database) -> None:
-    """Idempotently initialize World Studio schema and WAL pragmas."""
+    """Idempotently initialize World Studio schema, column upgrades, and WAL pragmas."""
     with db._raw_write_connection() as conn:
         conn.executescript(SCHEMA_DDL)
+        snap_cols = {
+            str(r["name"]) for r in conn.execute("PRAGMA table_info(snapshots)").fetchall()
+        }
+        if "is_auto" not in snap_cols:
+            conn.execute(
+                "ALTER TABLE snapshots ADD COLUMN is_auto INTEGER NOT NULL DEFAULT 0 CHECK (is_auto IN (0, 1))"
+            )
+        if "season_key" not in snap_cols:
+            conn.execute("ALTER TABLE snapshots ADD COLUMN season_key TEXT")
+        conn.commit()

@@ -4,18 +4,27 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from world_studio.core.clock import derive_seasons_from_astronomy, derive_substream_seed
+from world_studio.core.clock import (
+    WorldClockState,
+    derive_seasons_from_astronomy,
+    derive_substream_seed,
+    resolve_calendar_readout,
+    ticks_until_calendar_target,
+)
 from world_studio.core.commands.bus import CommandBus
 from world_studio.core.commands.models import (
     ApplyDerivedSimulationCommand,
+    ApplyStatefulTickCommand,
     ConsistencyWarningInput,
+    CreateSnapshotCommand,
     DerivedChunkCacheInput,
     DerivedInstancePropertyInput,
     DerivedLayerUpsertInput,
+    StatefulRuleWarningBatch,
 )
-from world_studio.core.errors import NotFoundError
+from world_studio.core.errors import NotFoundError, ValidationError
 from world_studio.core.types import EpistemicState, canonical_json_bytes
 from world_studio.persistence.queries import ReadRepository
 from world_studio.schemas_entities.models import (
@@ -25,7 +34,11 @@ from world_studio.schemas_entities.models import (
     RuleExecutionSnapshot,
     RuleParameterValue,
 )
-from world_studio.schemas_entities.semantics import ArchetypeRole, FieldSemantic
+from world_studio.schemas_entities.semantics import (
+    ArchetypeRole,
+    FieldSemantic,
+    RelationshipSemantic,
+)
 from world_studio.simulation.dag import HaloDependencyDAG, MutationChange, MutationKind
 from world_studio.simulation.plugin import (
     ExplainInputTerm,
@@ -36,11 +49,13 @@ from world_studio.simulation.plugin import (
     InputBindingStatus,
     RulePlugin,
     RuleReadContext,
+    UpdateMode,
 )
+from world_studio.simulation.proposals import ProposalValidator
 from world_studio.simulation.registry import RuleRegistry
 from world_studio.simulation.rules._shared import list_archetypes_with_role
 from world_studio.spatial.coords import BBox, chunk_bounds
-from world_studio.spatial.raster import compress_wsr1, encode_wsr1, wsr1_sha256
+from world_studio.spatial.raster import RasterTile, compress_wsr1, encode_wsr1, wsr1_sha256
 
 
 @dataclass(frozen=True)
@@ -236,6 +251,21 @@ def _extract_changes_from_payload_pair(
             changes.append(MutationChange(kind="world_clock", key="orbital_day", bbox=None))
         return changes
 
+    if command_type == "ApplyStatefulTick":
+        if fwd.get("current_tick") != fwd.get("previous_tick"):
+            changes.append(MutationChange(kind="world_clock", key="orbital_day", bbox=None))
+        seen_roles: set[str] = set()
+        for mut in fwd.get("mutated_instances", ()):
+            arch_id = mut.get("archetype_id") if isinstance(mut, dict) else None
+            if isinstance(arch_id, str) and arch_id in latest_arch_by_id:
+                for r in latest_arch_by_id[arch_id].spec.roles:
+                    if r.value not in seen_roles:
+                        seen_roles.add(r.value)
+                        changes.append(
+                            MutationChange(kind="instance_role_properties", key=r.value, bbox=None)
+                        )
+        return changes
+
     return changes
 
 
@@ -379,7 +409,7 @@ def _compute_input_bindings(plugin: RulePlugin, ctx: RuleReadContext) -> list[In
                     InputBindingStatus(
                         kind=in_ref.kind,
                         key=in_ref.key,
-                        status="unbound",
+                        status="optional_unbound" if in_ref.optional else "unbound",
                         matched_sources=[],
                         message=f"0 registered archetypes declare role '{in_ref.key}'",
                     )
@@ -393,6 +423,38 @@ def _compute_input_bindings(plugin: RulePlugin, ctx: RuleReadContext) -> list[In
                         status="bound",
                         matched_sources=srcs,
                         message=f"Bound to {len(srcs)} archetype(s) declaring role '{in_ref.key}'",
+                    )
+                )
+        elif in_ref.kind == "relationship_semantic":
+            rsem = RelationshipSemantic(in_ref.key)
+            latest_archs: dict[str, RegisteredArchetype] = {}
+            for a in ctx.repo.list_archetypes(ctx.world_id):
+                cur = latest_archs.get(a.archetype_id)
+                if cur is None or a.archetype_version > cur.archetype_version:
+                    latest_archs[a.archetype_id] = a
+            rel_srcs: list[str] = []
+            for _, a in sorted(latest_archs.items()):
+                for rspec in a.spec.relationships:
+                    if rspec.semantics == rsem:
+                        rel_srcs.append(f"{a.archetype_id}@v{a.archetype_version}.{rspec.name}")
+            if not rel_srcs:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="optional_unbound" if in_ref.optional else "unbound",
+                        matched_sources=[],
+                        message=f"0 registered archetypes declare relationship semantics '{in_ref.key}'",
+                    )
+                )
+            else:
+                bindings.append(
+                    InputBindingStatus(
+                        kind=in_ref.kind,
+                        key=in_ref.key,
+                        status="bound",
+                        matched_sources=rel_srcs,
+                        message=f"Bound to {len(rel_srcs)} declared relationship(s) for '{in_ref.key}'",
                     )
                 )
     return bindings
@@ -514,6 +576,15 @@ class SimulationRunner:
                     ev_rid = str(ev.forward_payload.get("rule_id", ""))
                     if ev_rid:
                         last_sim_seq_by_rule[ev_rid] = ev.seq
+                elif ev.command_type == "ApplyStatefulTick":
+                    for rs in ev.forward_payload.get("rule_snapshots", ()):
+                        if isinstance(rs, dict) and rs.get("rule_id"):
+                            last_sim_seq_by_rule[str(rs["rule_id"])] = ev.seq
+
+            is_stateful_by_rule: dict[str, bool] = {
+                rid: (self._registry.get(rid).metadata.update_mode == UpdateMode.STATEFUL_TICK)
+                for rid in self._dag.topological_order()
+            }
 
             base_dirty_by_rule: dict[str, set[tuple[int, int]]] = {
                 rid: set() for rid in self._dag.topological_order()
@@ -523,6 +594,10 @@ class SimulationRunner:
 
             for rid in self._dag.topological_order():
                 plugin = self._registry.get(rid)
+                if is_stateful_by_rule[rid]:
+                    min_clean_seq_by_rule[rid] = None
+                    max_computed_seq_by_rule[rid] = last_sim_seq_by_rule.get(rid)
+                    continue
                 expected_params_hash = hashlib.sha256(
                     canonical_json_bytes(resolved_params_by_rule[rid])
                 ).hexdigest()
@@ -563,12 +638,20 @@ class SimulationRunner:
                         min_clean_seq_by_rule[rid] = last_seq
                     max_computed_seq_by_rule[rid] = last_seq
 
-            known_clean_seqs = [s for s in min_clean_seq_by_rule.values() if s is not None]
+            known_clean_seqs = [
+                s
+                for rid, s in min_clean_seq_by_rule.items()
+                if not is_stateful_by_rule[rid] and s is not None
+            ]
             earliest_seq = min(known_clean_seqs) if known_clean_seqs else 0
             recent_events = [ev for ev in all_events if ev.seq > earliest_seq]
 
             entity_dirty_by_rule: dict[str, bool] = {
-                rid: (not produces_rasters_by_rule[rid] and min_clean_seq_by_rule[rid] is None)
+                rid: (
+                    not is_stateful_by_rule[rid]
+                    and not produces_rasters_by_rule[rid]
+                    and min_clean_seq_by_rule[rid] is None
+                )
                 for rid in self._dag.topological_order()
             }
 
@@ -589,7 +672,7 @@ class SimulationRunner:
                 # 1. Direct entity-rule dirtying (independent of active_chunks, so instances in
                 #    uncharted chunks ALWAYS dirty eco.plant_instance_check!)
                 for rid in self._dag.topological_order():
-                    if not produces_rasters_by_rule[rid]:
+                    if not is_stateful_by_rule[rid] and not produces_rasters_by_rule[rid]:
                         last_seq = min_clean_seq_by_rule.get(rid) or 0
                         if last_seq < ev.seq and any(
                             self._dag.change_matches_rule(ch, rid) for ch in ev_changes
@@ -605,6 +688,8 @@ class SimulationRunner:
                         rule_parameters=resolved_params_by_rule,
                     )
                     for rid, hit_chunks in ev_dirty.items():
+                        if is_stateful_by_rule[rid]:
+                            continue
                         if produces_rasters_by_rule[rid]:
                             lids = target_layers_by_rule[rid]
                             for cx, cy in hit_chunks:
@@ -628,6 +713,8 @@ class SimulationRunner:
                 rid: set(base_dirty_by_rule[rid]) for rid in self._dag.topological_order()
             }
             for rid in self._dag.topological_order():
+                if is_stateful_by_rule[rid]:
+                    continue
                 plugin = self._registry.get(rid)
                 halo_m = plugin.effective_halo_meters(resolved_params_by_rule[rid])
                 down_lids = target_layers_by_rule[rid]
@@ -745,6 +832,8 @@ class SimulationRunner:
                 continue
 
             plugin = self._registry.get(rid)
+            if plugin.metadata.update_mode == UpdateMode.STATEFUL_TICK:
+                continue
             produces_rasters = any(
                 o.kind in ("raster_layer", "raster_layer_prefix") for o in plugin.metadata.outputs
             )
@@ -856,6 +945,311 @@ class SimulationRunner:
 
         return executed_runs
 
+    def _effective_cadence_ticks(
+        self,
+        plugin: RulePlugin,
+        resolved_params: dict[str, RuleParameterValue],
+        clock: WorldClockState,
+        day_len_pv: Any,
+    ) -> int:
+        meta = plugin.metadata
+        if meta.cadence_param_name is not None:
+            raw = resolved_params.get(meta.cadence_param_name, meta.cadence_ticks)
+            if isinstance(raw, int) and not isinstance(raw, bool):
+                return max(1, raw)
+        if meta.cadence_mode == "per_world_day":
+            if (
+                day_len_pv is not None
+                and day_len_pv.epistemic_state != EpistemicState.UNKNOWN
+                and isinstance(day_len_pv.value, (int, float))
+                and float(day_len_pv.value) > 0.0
+            ):
+                return max(1, int(round(float(day_len_pv.value) / float(clock.seconds_per_tick))))
+            return 1
+        return max(1, int(meta.cadence_ticks))
+
+    def advance_ticks(
+        self,
+        world_id: str,
+        *,
+        ticks: int | None = None,
+        until: Literal["next_day", "next_season"] | None = None,
+    ) -> dict[str, Any]:
+        """Advance the active WorldClock deterministically by N ticks or until next_day/next_season (ADR-004 / ADR-005)."""
+        if (ticks is None) == (until is None):
+            raise ValidationError("Specify exactly one of 'ticks' or 'until'")
+
+        init_clock = self._repo.get_world_clock(world_id)
+        start_tick = init_clock.current_tick
+        if until is not None:
+            day_len_pv, days_yr_pv, seasons_pv = self._repo.get_calendar_semantic_pvs(world_id)
+            resolved_ticks = ticks_until_calendar_target(
+                init_clock,
+                until,
+                day_length_pv=day_len_pv,
+                days_per_year_pv=days_yr_pv,
+                seasons_pv=seasons_pv,
+            )
+        else:
+            assert ticks is not None
+            if ticks < 1:
+                raise ValidationError(f"ticks must be >= 1, got {ticks}")
+            resolved_ticks = int(ticks)
+
+        total_proposals = 0
+        total_auto_snapshots = 0
+
+        for _ in range(resolved_ticks):
+            tick_info = self._execute_single_stateful_tick(world_id)
+            total_proposals += tick_info["proposal_count"]
+            total_auto_snapshots += tick_info["auto_snapshot_created"]
+
+        final_clock = self._repo.get_world_clock(world_id)
+        final_cal = self._repo.get_calendar_readout(world_id)
+        return {
+            "world_id": world_id,
+            "start_tick": start_tick,
+            "end_tick": final_clock.current_tick,
+            "advanced_ticks": resolved_ticks,
+            "proposal_count": total_proposals,
+            "auto_snapshots_created": total_auto_snapshots,
+            "calendar": final_cal.model_dump(mode="json"),
+        }
+
+    def _execute_single_stateful_tick(self, world_id: str) -> dict[str, Any]:
+        with self._repo.snapshot_session() as snap_repo:
+            world = snap_repo.get_world(world_id)
+            prev_clock = snap_repo.get_world_clock(world_id)
+            tau = prev_clock.current_tick + 1
+            next_clock = prev_clock.model_copy(
+                update={
+                    "current_tick": tau,
+                    "prng_step_counter": prev_clock.prng_step_counter + 1,
+                }
+            )
+
+            day_len_pv, days_yr_pv, seasons_pv = snap_repo.get_calendar_semantic_pvs(world_id)
+            prev_cal = resolve_calendar_readout(
+                prev_clock,
+                day_length_pv=day_len_pv,
+                days_per_year_pv=days_yr_pv,
+                seasons_pv=seasons_pv,
+            )
+            next_cal = resolve_calendar_readout(
+                next_clock,
+                day_length_pv=day_len_pv,
+                days_per_year_pv=days_yr_pv,
+                seasons_pv=seasons_pv,
+            )
+
+            configs_by_id = {rc.rule_id: rc for rc in snap_repo.list_rule_configs(world_id)}
+            active_chunks = snap_repo.list_active_chunks(world_id)
+            tick_cache: dict[str, Any] = {}
+
+            # Refresh seasonal env.soil_moisture inside this tick when active chunks exist
+            # and either the orbital day changed or cache rows are missing/dirty.
+            staged_tiles: dict[tuple[str, int, int], RasterTile] = {}
+            derived_layer_inputs: list[DerivedLayerUpsertInput] = []
+            derived_chunk_inputs: list[DerivedChunkCacheInput] = []
+            derived_rid: str | None = None
+            derived_rver: str | None = None
+            derived_psha: str | None = None
+
+            sm_plugin = self._registry.find("env.soil_moisture")
+            sm_cfg = configs_by_id.get("env.soil_moisture")
+            sm_enabled = sm_cfg.enabled if sm_cfg is not None else True
+            if sm_plugin is not None and sm_enabled and active_chunks:
+                sm_params = sm_plugin.resolve_parameters(
+                    dict(sm_cfg.parameters) if sm_cfg is not None else None
+                )
+                sm_ctx = RuleReadContext(
+                    repo=snap_repo,
+                    world=world,
+                    clock=next_clock,
+                    rule_id=sm_plugin.metadata.rule_id,
+                    rule_version=sm_plugin.metadata.version,
+                    parameters=sm_params,
+                    effective_halo_meters=sm_plugin.effective_halo_meters(
+                        dict(sm_cfg.parameters) if sm_cfg is not None else None
+                    ),
+                    shared_cache=tick_cache,
+                )
+                amp_bind = sm_ctx.get_singleton_semantic(
+                    FieldSemantic.SEASONAL_RAINFALL_AMPLITUDE
+                )
+                seasonality_active = (
+                    amp_bind.is_known
+                    and isinstance(amp_bind.provenance.value, (int, float))
+                    and float(amp_bind.provenance.value) > 0.0
+                )
+                day_changed = prev_cal.day_of_year != next_cal.day_of_year
+                cache_meta = {
+                    (str(r["layer_id"]), int(r["cx"]), int(r["cy"])): r
+                    for r in snap_repo.list_derived_cache_metadata(world_id)
+                }
+                missing_or_dirty = any(
+                    ("soil_moisture", cx, cy) not in cache_meta
+                    or bool(cache_meta[("soil_moisture", cx, cy)]["is_dirty"])
+                    for cx, cy in active_chunks
+                )
+                if missing_or_dirty or (seasonality_active and day_changed):
+                    sm_res = sm_plugin.evaluate(sm_ctx, target_chunks=active_chunks)
+                    derived_rid = sm_plugin.metadata.rule_id
+                    derived_rver = sm_plugin.metadata.version
+                    derived_psha = sm_ctx.params_sha256()
+                    derived_layer_inputs = [
+                        DerivedLayerUpsertInput(
+                            layer_id=dl.layer_id,
+                            name=dl.name,
+                            cell_size_m=dl.cell_size_m,
+                            si_unit=dl.si_unit,
+                            value_min=dl.value_min,
+                            value_max=dl.value_max,
+                            target_definition_id=dl.target_definition_id,
+                            target_definition_version=dl.target_definition_version,
+                        )
+                        for dl in sm_res.derived_layers
+                    ]
+                    for cr in sorted(
+                        sm_res.chunk_results, key=lambda c: (c.layer_id, c.cx, c.cy)
+                    ):
+                        staged_tiles[(cr.layer_id, cr.cx, cr.cy)] = cr.tile
+                        raw_wsr = encode_wsr1(cr.tile)
+                        derived_chunk_inputs.append(
+                            DerivedChunkCacheInput(
+                                layer_id=cr.layer_id,
+                                cx=cr.cx,
+                                cy=cr.cy,
+                                cells_per_side=cr.tile.cells_per_side,
+                                blob_sha256=wsr1_sha256(raw_wsr),
+                                compressed_wsr1=compress_wsr1(raw_wsr),
+                            )
+                        )
+
+            validator = ProposalValidator(repo=snap_repo, world_id=world_id)
+            proposal_outcomes: list[dict[str, Any]] = []
+            warning_batches: list[StatefulRuleWarningBatch] = []
+            rule_snapshots: list[RuleExecutionSnapshot] = []
+
+            for rid in self._dag.topological_order():
+                plugin = self._registry.get(rid)
+                if plugin.metadata.update_mode != UpdateMode.STATEFUL_TICK:
+                    continue
+                rc = configs_by_id.get(rid)
+                enabled = rc.enabled if rc is not None else True
+                if not enabled:
+                    continue
+                raw_params = dict(rc.parameters) if rc is not None else None
+                resolved_params = plugin.resolve_parameters(raw_params)
+                eff_cadence = self._effective_cadence_ticks(
+                    plugin, resolved_params, next_clock, day_len_pv
+                )
+                if tau % eff_cadence != 0:
+                    continue
+
+                ctx = RuleReadContext(
+                    repo=snap_repo,
+                    world=world,
+                    clock=next_clock,
+                    rule_id=rid,
+                    rule_version=plugin.metadata.version,
+                    parameters=resolved_params,
+                    effective_halo_meters=plugin.effective_halo_meters(raw_params),
+                    effective_cadence_ticks=eff_cadence,
+                    staged_instances=validator.staged_instances,
+                    staged_derived_tiles=staged_tiles if staged_tiles else None,
+                    shared_cache=tick_cache,
+                )
+                tick_res = plugin.evaluate_tick(ctx)
+                for prop in tick_res.proposals:
+                    outcome = validator.apply_proposal(prop)
+                    proposal_outcomes.append(outcome.model_dump(mode="json"))
+
+                rule_warns = sorted(
+                    validator.warnings_for_rule(rid), key=lambda w: w.warning_id
+                )
+                if tick_res.replace_warnings_for_rule or rule_warns:
+                    warning_batches.append(
+                        StatefulRuleWarningBatch(
+                            rule_id=rid,
+                            replace_for_rule=tick_res.replace_warnings_for_rule,
+                            warnings=rule_warns,
+                        )
+                    )
+
+                rule_snapshots.append(
+                    RuleExecutionSnapshot(
+                        rule_id=rid,
+                        rule_version=plugin.metadata.version,
+                        params_sha256=ctx.params_sha256(),
+                        prng_seed=derive_substream_seed(
+                            world.prng_seed,
+                            f"{rid}@{plugin.metadata.version}",
+                            tick=tau,
+                        ),
+                    )
+                )
+
+            mutated_inputs = validator.mutated_instance_inputs()
+
+        self._bus.execute(
+            ApplyStatefulTickCommand(
+                world_id=world_id,
+                next_tick=tau,
+                next_prng_step_counter=next_clock.prng_step_counter,
+                derived_layers=derived_layer_inputs,
+                derived_chunk_outputs=derived_chunk_inputs,
+                derived_rule_id=derived_rid,
+                derived_rule_version=derived_rver,
+                derived_params_sha256=derived_psha,
+                instance_mutations=mutated_inputs,
+                warning_batches=warning_batches,
+                proposal_outcomes=proposal_outcomes,
+                rule_snapshots=rule_snapshots,
+            )
+        )
+
+        # Tiered Auto-Snapshot & Retention Check (ADR-004 §2.2)
+        auto_created = 0
+        interval = next_clock.auto_snapshot_interval_ticks
+        if interval is not None:
+            season_key = (
+                f"y{next_cal.year}:{next_cal.active_season_id}"
+                if (next_cal.year is not None and next_cal.active_season_id is not None)
+                else None
+            )
+            prev_season_key = (
+                f"y{prev_cal.year}:{prev_cal.active_season_id}"
+                if (prev_cal.year is not None and prev_cal.active_season_id is not None)
+                else None
+            )
+            season_crossed = (
+                next_clock.auto_snapshot_keep_one_per_season
+                and season_key is not None
+                and season_key != prev_season_key
+            )
+            if (tau % interval == 0) or season_crossed:
+                lbl = (
+                    f"Auto @ Tick {tau} ({season_key})"
+                    if season_key is not None
+                    else f"Auto @ Tick {tau}"
+                )
+                self._bus.execute(
+                    CreateSnapshotCommand(
+                        world_id=world_id,
+                        label=lbl,
+                        is_auto=True,
+                        season_key=season_key,
+                    )
+                )
+                auto_created = 1
+
+        return {
+            "tick": tau,
+            "proposal_count": len(proposal_outcomes),
+            "auto_snapshot_created": auto_created,
+        }
+
     def explain(self, world_id: str, target: ExplainTarget) -> ExplainTrace:
         """Produce a two-tier causal explanation trace for a coordinate, instance property, or singleton."""
         with self._repo.snapshot_session() as repo:
@@ -892,6 +1286,10 @@ class SimulationRunner:
                 plugin = None
                 if fspec is not None and fspec.derived_by_rule is not None:
                     plugin = self._registry.find(fspec.derived_by_rule)
+                if plugin is None:
+                    pv = inst.properties.get(target.field_name)
+                    if pv is not None and pv.producing_rule_id is not None:
+                        plugin = self._registry.find(pv.producing_rule_id)
                 if plugin is None and fspec is not None and fspec.semantics is not None:
                     plugin = self._registry.find_producer_for_instance_semantic(fspec.semantics)
                 if plugin is None:

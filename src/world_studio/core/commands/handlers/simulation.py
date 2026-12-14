@@ -8,6 +8,7 @@ import world_studio.persistence._writers as _writers
 from world_studio.core.commands.bus import CommandBus, HandlerContext, HandlerOutput
 from world_studio.core.commands.models import (
     ApplyDerivedSimulationCommand,
+    ApplyStatefulTickCommand,
     RecordSimulationEventCommand,
     UpdateRuleConfigCommand,
 )
@@ -240,9 +241,152 @@ def _handle_apply_derived_simulation(
     )
 
 
+def _handle_apply_stateful_tick(
+    ctx: HandlerContext, cmd: ApplyStatefulTickCommand
+) -> HandlerOutput:
+    ctx.repo.get_world(cmd.world_id)
+    prev_clock = ctx.repo.get_world_clock(cmd.world_id)
+
+    _writers.upsert_world_clock(
+        ctx.tx,
+        world_id=cmd.world_id,
+        current_tick=cmd.next_tick,
+        seconds_per_tick=prev_clock.seconds_per_tick,
+        is_paused=prev_clock.is_paused,
+        prng_seed=prev_clock.prng_seed,
+        prng_step_counter=cmd.next_prng_step_counter,
+        scheduled_events=prev_clock.scheduled_events,
+        updated_event_seq=ctx.seq,
+        auto_snapshot_interval_ticks=prev_clock.auto_snapshot_interval_ticks,
+        auto_snapshot_keep_recent=prev_clock.auto_snapshot_keep_recent,
+        auto_snapshot_keep_one_per_season=prev_clock.auto_snapshot_keep_one_per_season,
+    )
+
+    targets: list[str] = ["clock"]
+    seen_targets: set[str] = {"clock"}
+
+    if cmd.derived_layers and cmd.derived_rule_id and cmd.derived_rule_version:
+        existing_layers = {ly.layer_id: ly for ly in ctx.repo.list_raster_layers(cmd.world_id)}
+        for dly in cmd.derived_layers:
+            prev_ly = existing_layers.get(dly.layer_id)
+            created_seq = prev_ly.created_event_seq if prev_ly is not None else ctx.seq
+            _writers.upsert_raster_layer(
+                ctx.tx,
+                world_id=cmd.world_id,
+                layer_id=dly.layer_id,
+                name=dly.name,
+                kind="derived",
+                cell_size_m=dly.cell_size_m,
+                si_unit=dly.si_unit,
+                value_min=dly.value_min,
+                value_max=dly.value_max,
+                producing_rule_id=cmd.derived_rule_id,
+                producing_rule_version=cmd.derived_rule_version,
+                target_definition_id=dly.target_definition_id,
+                target_definition_version=dly.target_definition_version,
+                created_event_seq=created_seq,
+            )
+
+    for ch in cmd.derived_chunk_outputs:
+        _writers.upsert_derived_raster_cache(
+            ctx.tx,
+            world_id=cmd.world_id,
+            layer_id=ch.layer_id,
+            cx=ch.cx,
+            cy=ch.cy,
+            cells_per_side=ch.cells_per_side,
+            blob_sha256=ch.blob_sha256,
+            data=ch.compressed_wsr1,
+            is_dirty=False,
+            rule_id=cmd.derived_rule_id,
+            rule_version=cmd.derived_rule_version,
+            params_hash=cmd.derived_params_sha256,
+            computed_at_event_seq=ctx.seq,
+        )
+
+    mutated_summary: list[dict[str, Any]] = []
+    for mut in cmd.instance_mutations:
+        inst = ctx.repo.get_instance(cmd.world_id, mut.instance_id)
+        _writers.upsert_instance(
+            ctx.tx,
+            world_id=cmd.world_id,
+            instance_id=inst.instance_id,
+            archetype_id=inst.archetype_id,
+            archetype_version=inst.archetype_version,
+            definition_id=inst.definition_id,
+            definition_version=inst.definition_version,
+            is_singleton=inst.is_singleton,
+            name=inst.name,
+            properties=dict(mut.properties),
+            is_deleted=inst.is_deleted,
+            created_event_seq=inst.created_event_seq,
+            updated_event_seq=ctx.seq,
+        )
+        t_key = f"instance:{inst.instance_id}"
+        if t_key not in seen_targets:
+            seen_targets.add(t_key)
+            targets.append(t_key)
+        mutated_summary.append(
+            {
+                "instance_id": inst.instance_id,
+                "archetype_id": inst.archetype_id,
+            }
+        )
+
+    warning_count = 0
+    for batch in cmd.warning_batches:
+        if batch.replace_for_rule:
+            _writers.delete_consistency_warnings_for_rule(
+                ctx.tx, world_id=cmd.world_id, rule_id=batch.rule_id
+            )
+        for w in batch.warnings:
+            _writers.upsert_consistency_warning(
+                ctx.tx,
+                world_id=cmd.world_id,
+                warning_id=w.warning_id,
+                rule_id=batch.rule_id,
+                severity=w.severity,
+                target_kind=w.target_kind,
+                target_id=w.target_id,
+                x_m=w.x_m,
+                y_m=w.y_m,
+                code=w.code,
+                message=w.message,
+                details=w.details,
+                computed_at_event_seq=ctx.seq,
+            )
+            warning_count += 1
+
+    rule_snaps_json = [rs.model_dump(mode="json") for rs in cmd.rule_snapshots]
+    primary_snap = rule_snaps_json[0] if len(rule_snaps_json) == 1 else None
+    payload: dict[str, Any] = {
+        "previous_tick": prev_clock.current_tick,
+        "current_tick": cmd.next_tick,
+        "mutated_instances": mutated_summary,
+        "proposal_outcomes": cmd.proposal_outcomes,
+        "rule_snapshots": rule_snaps_json,
+        "warning_count": warning_count,
+    }
+    return HandlerOutput(
+        world_id=cmd.world_id,
+        forward_payload=payload,
+        inverse_payload=None,
+        undoable=False,
+        simulation_mode="stateful_tick",
+        affected_targets=targets,
+        rule_snapshot=primary_snap,
+        result_data={
+            "current_tick": cmd.next_tick,
+            "mutated_instance_count": len(mutated_summary),
+            "proposal_count": len(cmd.proposal_outcomes),
+        },
+    )
+
+
 def register_simulation_handlers(bus: CommandBus) -> None:
     bus.register_handler(
         "UpdateRuleConfig", _handle_update_rule_config, applier=_apply_rule_config_payload
     )
     bus.register_handler("RecordSimulationEvent", _handle_record_simulation_event)
     bus.register_handler("ApplyDerivedSimulation", _handle_apply_derived_simulation)
+    bus.register_handler("ApplyStatefulTick", _handle_apply_stateful_tick)

@@ -116,7 +116,6 @@ instance_fields:
     label: Width
     field_type: float
     si_unit: m
-    semantics: water_channel_width
 """
 
 _FUZZ_DECOY_BUILDING_YAML = """

@@ -235,6 +235,11 @@ class CommandBus:
                 prng_step_counter=int(clock["prng_step_counter"]),
                 scheduled_events=list(clock.get("scheduled_events", [])),
                 updated_event_seq=int(bundle["undo_state"]["last_event_seq"]),
+                auto_snapshot_interval_ticks=clock.get("auto_snapshot_interval_ticks"),
+                auto_snapshot_keep_recent=int(clock.get("auto_snapshot_keep_recent", 10)),
+                auto_snapshot_keep_one_per_season=bool(
+                    clock.get("auto_snapshot_keep_one_per_season", True)
+                ),
             )
 
             for arch in bundle["archetypes"]:
@@ -417,6 +422,8 @@ class CommandBus:
                     canonical_root_sha256=str(snap["canonical_root_sha256"]),
                     state_bundle=dict(snap["state_bundle"]),
                     created_at=str(snap["created_at"]),
+                    is_auto=bool(snap.get("is_auto", False)),
+                    season_key=snap.get("season_key"),
                 )
 
             running_chain = EMPTY_EVENT_CHAIN_SHA256

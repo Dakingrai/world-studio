@@ -67,6 +67,11 @@ def _row_to_clock(row: sqlite3.Row) -> WorldClockState:
         prng_seed=int(prng["prng_seed"]),
         prng_step_counter=int(prng.get("prng_step_counter", 0)),
         scheduled_events=sched,
+        auto_snapshot_interval_ticks=prng.get("auto_snapshot_interval_ticks"),
+        auto_snapshot_keep_recent=int(prng.get("auto_snapshot_keep_recent", 10)),
+        auto_snapshot_keep_one_per_season=bool(
+            prng.get("auto_snapshot_keep_one_per_season", True)
+        ),
     )
 
 
@@ -255,7 +260,29 @@ class ReadRepository:
             seasons_pv=seasons_pv,
         )
 
-    # --- Archetypes ---
+    def get_calendar_semantic_pvs(
+        self, world_id: str
+    ) -> tuple[ProvenanceValue | None, ProvenanceValue | None, ProvenanceValue | None]:
+        """Resolve (day_length_pv, days_per_year_pv, seasons_pv) across registered singletons."""
+        day_len_pv: ProvenanceValue | None = None
+        days_per_year_pv: ProvenanceValue | None = None
+        seasons_pv: ProvenanceValue | None = None
+        for inst in sorted(
+            self.list_instances(world_id, only_singletons=True), key=lambda s: s.archetype_id
+        ):
+            try:
+                arch = self.get_archetype(world_id, inst.archetype_id, inst.archetype_version)
+            except NotFoundError:
+                continue
+            for f in arch.spec.instance_fields:
+                if f.semantics == FieldSemantic.DAY_LENGTH and day_len_pv is None:
+                    day_len_pv = inst.properties.get(f.name)
+                elif f.semantics == FieldSemantic.DAYS_PER_YEAR and days_per_year_pv is None:
+                    days_per_year_pv = inst.properties.get(f.name)
+                elif f.semantics == FieldSemantic.SEASONS and seasons_pv is None:
+                    seasons_pv = inst.properties.get(f.name)
+        return day_len_pv, days_per_year_pv, seasons_pv
+
     def list_archetypes(self, world_id: str) -> list[RegisteredArchetype]:
         with self._conn() as conn:
             rows = conn.execute(
@@ -1090,6 +1117,8 @@ class ReadRepository:
                     description=r["description"],
                     event_seq=int(r["event_seq"]),
                     world_tick=int(r["world_tick"]),
+                    is_auto=bool(r["is_auto"]),
+                    season_key=r["season_key"],
                     canonical_root_sha256=r["canonical_root_sha256"],
                     state_bundle=json.loads(r["state_bundle_json"]),
                     created_at=r["created_at"],
@@ -1112,6 +1141,8 @@ class ReadRepository:
                 description=r["description"],
                 event_seq=int(r["event_seq"]),
                 world_tick=int(r["world_tick"]),
+                is_auto=bool(r["is_auto"]),
+                season_key=r["season_key"],
                 canonical_root_sha256=r["canonical_root_sha256"],
                 state_bundle=json.loads(r["state_bundle_json"]),
                 created_at=r["created_at"],
