@@ -827,7 +827,14 @@ button.primary:hover:not(:disabled) {
   display: inline-flex;
   align-items: center;
   gap: 2px;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
+}
+
+.world-bottom-dock {
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  overflow-x: auto;
+  max-width: calc(100vw - 32px);
 }
 
 .world-sun-inline {

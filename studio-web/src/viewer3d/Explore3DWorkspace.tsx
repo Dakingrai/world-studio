@@ -310,7 +310,12 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
       verticalExaggeration,
       prngSeed: effectiveSeed,
     });
-    if (initializedCameraRef.current !== world.world_id && scene.cameraPresets.length > 0) {
+    const hasWorldGeometry = effectiveLayers.length > 0 || effectiveInstances.length > 0;
+    if (
+      hasWorldGeometry &&
+      initializedCameraRef.current !== world.world_id &&
+      scene.cameraPresets.length > 0
+    ) {
       initializedCameraRef.current = world.world_id;
       const defaultWalk = scene.cameraPresets[0];
       setActivePresetId(defaultWalk.id);
