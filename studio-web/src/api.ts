@@ -265,6 +265,7 @@ export interface ProposedChange {
   ref: string | null;
   summary: string;
   command_type:
+    | "RegisterArchetype"
     | "CreateDefinition"
     | "UpdateDefinition"
     | "CreateInstance"

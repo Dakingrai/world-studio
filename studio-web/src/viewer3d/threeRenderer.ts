@@ -16,6 +16,16 @@ import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { VillageAmbientAudio } from "./ambientAudio";
+import {
+  type AnimatedLivestockHandle,
+  buildAnimalShelterAsset,
+  buildBarrierAsset,
+  buildBridgeAsset,
+  buildFixtureAsset,
+  buildLivestockAsset,
+  buildPastureEnclosureAsset,
+} from "./pastoralAssetKit";
 import {
   GradeShader,
   KuwaharaShader,
@@ -129,6 +139,8 @@ export class ThreeVillageRenderer {
   private villagerById = new Map<string, AnimatedVillagerHandle>();
   private villagerMotion = new Map<string, VillagerMotionState>();
   private villagerNav: VillagerNavigationContext = { paths: [], buildings: [], rivers: [] };
+  private livestock: AnimatedLivestockHandle[] = [];
+  private readonly ambientAudio = new VillageAmbientAudio();
 
   private sampleThreeGroundY: (tx: number, tz: number) => number | null = () => null;
   private sampleWorldFallbackZ: (wx: number, wy: number) => number | null = () => null;
@@ -452,6 +464,36 @@ export class ThreeVillageRenderer {
       v.headGroup.rotation.x = pose.headPitchRad;
     }
 
+    // Calm, species-specific in-place visual animation for livestock (breathing, grazing dips, tail swish)
+    for (const animal of this.livestock) {
+      const ph = animal.phase;
+      const breath = 1.0 + Math.sin(t * 1.4 + ph) * 0.018;
+      animal.bodyMesh.scale.set(breath, 1.0 + (breath - 1.0) * 0.6, 1.0);
+
+      if (animal.species === "cow") {
+        // Slow grazing head dip and lazy tail swish
+        const grazeCycle = 0.5 + 0.5 * Math.sin(t * 0.28 + ph);
+        const dip = Math.pow(grazeCycle, 2.2) * 0.42;
+        animal.headPivot.rotation.x = animal.baseHeadPitch + dip + Math.sin(t * 2.2 + ph) * 0.03 * grazeCycle;
+        animal.headPivot.rotation.y = Math.sin(t * 0.35 + ph * 1.7) * 0.16 * (1 - grazeCycle * 0.6);
+        animal.tailPivot.rotation.z = Math.sin(t * 1.8 + ph) * 0.26;
+      } else if (animal.species === "goat") {
+        // Alert head turns, nibbling dips, perky tail wag
+        const nibble = Math.max(0, Math.sin(t * 0.48 + ph)) * 0.38;
+        animal.headPivot.rotation.x = animal.baseHeadPitch + nibble + Math.sin(t * 3.1 + ph) * 0.04;
+        animal.headPivot.rotation.y = Math.sin(t * 0.72 + ph * 1.3) * 0.28;
+        animal.tailPivot.rotation.z = Math.sin(t * 4.5 + ph) * 0.22;
+      } else {
+        // Horse: calm breathing, occasional head nod/look-around, slow flowing tail swish
+        const graze = Math.max(0, Math.sin(t * 0.22 + ph) - 0.35) * 0.55;
+        animal.headPivot.rotation.x = animal.baseHeadPitch + graze + Math.sin(t * 0.8 + ph) * 0.05;
+        animal.headPivot.rotation.y = Math.sin(t * 0.4 + ph * 2.1) * 0.22;
+        animal.tailPivot.rotation.z = Math.sin(t * 1.4 + ph) * 0.18;
+      }
+    }
+
+    this.ambientAudio.update(this.camera.position.x, -this.camera.position.z, this.sunTimeHours, t);
+
     this.skyDome.position.copy(this.camera.position);
     this.updateAdaptiveFog();
     this.composer.render();
@@ -490,6 +532,10 @@ export class ThreeVillageRenderer {
 
   setSaturation(saturation: number): void {
     this.gradePass.uniforms.sat.value = THREE.MathUtils.clamp(saturation, 0.6, 2.2);
+  }
+
+  setAmbientAudioEnabled(enabled: boolean): void {
+    this.ambientAudio.setEnabled(enabled);
   }
 
   /**
@@ -542,6 +588,11 @@ export class ThreeVillageRenderer {
       sceneData.placedAssets.rivers.map((r) => `${r.instanceId}:${r.widthM}`).join("|"),
       sceneData.placedAssets.trees.map((t) => `${t.instanceId}:${t.x},${t.y}`).join("|"),
       sceneData.placedAssets.carts.map((c) => `${c.instanceId}:${c.x},${c.y}`).join("|"),
+      sceneData.placedAssets.pastures.map((p) => `${p.instanceId}:${p.enclosureStyle}`).join("|"),
+      sceneData.placedAssets.fixtures.map((f) => `${f.instanceId}:${f.kind}:${f.x.toFixed(1)},${f.y.toFixed(1)}`).join("|"),
+      sceneData.placedAssets.bridges.map((b) => `${b.instanceId}:${b.widthM}`).join("|"),
+      sceneData.placedAssets.barriers.map((b) => `${b.instanceId}:${b.kind}`).join("|"),
+      sceneData.placedAssets.paths.map((p) => `${p.id}:${p.surface ?? "cobble"}:${p.points.length}`).join("|"),
     ].join("::");
 
     if (structSig !== this.lastStaticKey) {
@@ -597,16 +648,42 @@ export class ThreeVillageRenderer {
     );
     this.staticWorldGroup.add(riverGroup);
 
-    // Houses & Schoolhouse (Granary is placed in dynamicWorldGroup so storage sacks update live)
+    // Houses, Schoolhouse & Agricultural Shelters (Granary is placed in dynamicWorldGroup so storage sacks update live)
     const chimneyTops: THREE.Vector3[] = [];
     for (const b of sceneData.placedAssets.buildings) {
       if (b.kind === "granary") continue;
+      if (b.kind === "barn" || b.kind === "stable" || b.kind === "animal_shed") {
+        this.staticWorldGroup.add(buildAnimalShelterAsset(b, this.kit, this.sampleThreeGroundY));
+        continue;
+      }
       const built =
         b.kind === "school"
           ? buildSchoolhouseAsset(b, this.kit, this.sampleThreeGroundY)
           : buildCottageAsset(b, this.kit, this.sampleThreeGroundY);
       this.staticWorldGroup.add(built.group);
       if (built.chimneyWorldTop) chimneyTops.push(built.chimneyWorldTop);
+    }
+
+    // Authored pasture enclosures (split-rail fences / dry-stone walls + wooden gates)
+    for (const pasture of sceneData.placedAssets.pastures) {
+      this.staticWorldGroup.add(
+        buildPastureEnclosureAsset(pasture, this.kit, this.sampleThreeGroundY),
+      );
+    }
+
+    // Authored standalone barriers (yard walls, roadside fences)
+    for (const barrier of sceneData.placedAssets.barriers) {
+      this.staticWorldGroup.add(buildBarrierAsset(barrier, this.kit, this.sampleThreeGroundY));
+    }
+
+    // Authored communal & pasture fixtures (stone well, water troughs, haystacks)
+    for (const fixture of sceneData.placedAssets.fixtures) {
+      this.staticWorldGroup.add(buildFixtureAsset(fixture, this.kit, this.sampleThreeGroundY));
+    }
+
+    // Authored wooden / stone river footbridges
+    for (const bridge of sceneData.placedAssets.bridges) {
+      this.staticWorldGroup.add(buildBridgeAsset(bridge, this.kit, this.sampleThreeGroundY));
     }
 
     // Authoritative placed trees + optional ambient illustrative trees
@@ -643,7 +720,9 @@ export class ThreeVillageRenderer {
     this.dynamicWorldGroup.clear();
     this.villagers = [];
     this.villagerById.clear();
+    this.livestock = [];
     this.sampleWorldFallbackZ = sceneData.sampleTerrainZ;
+    this.ambientAudio.setSceneData(sceneData);
 
     const sampleWorldZ = (wx: number, wy: number): number =>
       this.sampleThreeGroundY(wx, -wy) ?? sceneData.sampleTerrainZ(wx, wy) ?? 0;
@@ -699,6 +778,14 @@ export class ThreeVillageRenderer {
     }
     for (const id of this.villagerMotion.keys()) {
       if (!seenIds.has(id)) this.villagerMotion.delete(id);
+    }
+
+    // Authoritative livestock (cows, goats, horses) with calm in-place idle animation
+    for (const animal of sceneData.placedAssets.livestock) {
+      const gz = sampleWorldZ(animal.x, animal.y);
+      const handle = buildLivestockAsset({ ...animal, z: gz }, this.kit);
+      this.livestock.push(handle);
+      this.dynamicWorldGroup.add(handle.group);
     }
   }
 
@@ -1086,6 +1173,7 @@ export class ThreeVillageRenderer {
 
   dispose(): void {
     this.disposed = true;
+    this.ambientAudio.dispose();
     window.removeEventListener("keydown", this.onKeyDownBound);
     window.removeEventListener("keyup", this.onKeyUpBound);
     if (this.rafId !== null) {

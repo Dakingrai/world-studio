@@ -832,4 +832,228 @@ describe("M4a Read-Only 3D Scene Builder & Orbit Ray-Picking", () => {
     expect(camDist).toBeGreaterThan(80);
     expect(camDist).toBeLessThan(340);
   });
+
+  it("dispatches authoritative pastoral entities (livestock, pastures with gates, shelters, well, bridge, troughs, barriers, authored paths)", () => {
+    const elevTile = createEmptyTile(8);
+    elevTile.valid.fill(1);
+    elevTile.values.fill(14.0);
+    const elevLayer: LayerRenderState = {
+      layer: {
+        world_id: "w1",
+        layer_id: "elevation",
+        name: "Elevation",
+        kind: "authored",
+        cell_size_m: 32,
+        si_unit: "m",
+        value_min: null,
+        value_max: null,
+      },
+      visible: true,
+      opacity: 1,
+      chunks: new Map([[chunkKey(0, 0), elevTile]]),
+    };
+
+    const mkInst = (
+      id: string,
+      archId: string,
+      name: string,
+      geometry: InstanceRecord["geometry"],
+      props: Record<string, unknown>,
+    ): InstanceRecord => ({
+      world_id: "w1",
+      instance_id: id,
+      archetype_id: archId,
+      archetype_version: 1,
+      definition_id: null,
+      definition_version: null,
+      is_singleton: false,
+      name,
+      geometry,
+      properties: Object.fromEntries(
+        Object.entries(props).map(([k, v]) => [k, makeProvenance(v as string | number)]),
+      ),
+      created_event_seq: 1,
+      updated_event_seq: 1,
+    });
+
+    const pastoralInstances: InstanceRecord[] = [
+      mkInst(
+        "path_main",
+        "path",
+        "Village Main Lane",
+        {
+          geometry_type: "LineString",
+          coordinates: [
+            [40, 60],
+            [80, 62],
+            [120, 65],
+          ],
+        },
+        { surface: "cobble", width_m: 2.6 },
+      ),
+      mkInst(
+        "path_pasture",
+        "path",
+        "Pasture Track",
+        {
+          geometry_type: "LineString",
+          coordinates: [
+            [80, 62],
+            [82, 92],
+          ],
+        },
+        { surface: "dirt", width_m: 1.6 },
+      ),
+      mkInst(
+        "pasture_cattle",
+        "pasture",
+        "Lower Cattle Meadow",
+        {
+          geometry_type: "Polygon",
+          coordinates: [
+            [
+              [70, 94],
+              [104, 94],
+              [104, 122],
+              [70, 122],
+              [70, 94],
+            ],
+          ],
+        },
+        { enclosure_style: "split_rail" },
+      ),
+      mkInst(
+        "barn_cattle",
+        "building",
+        "Cattle Barn",
+        {
+          geometry_type: "Polygon",
+          coordinates: [
+            [
+              [92, 114],
+              [102, 114],
+              [102, 121],
+              [92, 121],
+              [92, 114],
+            ],
+          ],
+        },
+        { building_kind: "barn", primary_material_id: "wood", height_m: 3.4 },
+      ),
+      mkInst(
+        "cow_bessie",
+        "livestock",
+        "Bessie",
+        { geometry_type: "Point", coordinates: [84, 106] },
+        { species: "cow", coat_color: "spotted", age_years: 5 },
+      ),
+      mkInst("goat_pip", "livestock", "Pip", null, { species: "goat", age_years: 2 }),
+      mkInst(
+        "horse_chestnut",
+        "livestock",
+        "Chestnut",
+        { geometry_type: "Point", coordinates: [50, 74] },
+        { species: "horse", coat_color: "chestnut", age_years: 6 },
+      ),
+      mkInst(
+        "well_square",
+        "fixture",
+        "Village Well",
+        { geometry_type: "Point", coordinates: [80, 64] },
+        { fixture_kind: "well" },
+      ),
+      mkInst(
+        "trough_cattle",
+        "fixture",
+        "Meadow Trough",
+        { geometry_type: "Point", coordinates: [88, 112] },
+        { fixture_kind: "water_trough" },
+      ),
+      mkInst(
+        "haystack_1",
+        "fixture",
+        "Barn Haystack",
+        { geometry_type: "Point", coordinates: [90, 118] },
+        { fixture_kind: "haystack" },
+      ),
+      mkInst(
+        "bridge_south",
+        "structure",
+        "South Footbridge",
+        {
+          geometry_type: "LineString",
+          coordinates: [
+            [80, 38],
+            [80, 24],
+          ],
+        },
+        { structure_kind: "bridge", width_m: 2.2, primary_material_id: "wood" },
+      ),
+      mkInst(
+        "wall_yard",
+        "barrier",
+        "Cottage Stone Wall",
+        {
+          geometry_type: "LineString",
+          coordinates: [
+            [56, 56],
+            [68, 56],
+          ],
+        },
+        { barrier_kind: "stone_wall" },
+      ),
+    ];
+
+    const scene = buildWorldScene3D({
+      chunkSizeM: 256,
+      activeChunks: new Set([chunkKey(0, 0)]),
+      layers: [elevLayer],
+      archetypes: TEST_ARCHETYPES,
+      definitions: TEST_DEFINITIONS,
+      instances: pastoralInstances,
+      relationships: [
+        {
+          world_id: "w1",
+          relationship_id: "rel_1",
+          rel_type: "kept_at",
+          source_kind: "instance",
+          source_id: "goat_pip",
+          target_kind: "instance",
+          target_id: "pasture_cattle",
+          properties: {},
+          is_deleted: false,
+          created_event_seq: 1,
+          updated_event_seq: 1,
+        },
+      ],
+      prngSeed: 7,
+    });
+
+    // Authored paths replace inferred lane
+    expect(scene.placedAssets.paths.length).toBe(2);
+    expect(scene.placedAssets.paths.every((p) => p.isAuthoritative)).toBe(true);
+    expect(scene.placedAssets.paths.map((p) => p.surface).sort()).toEqual(["cobble", "dirt"]);
+
+    // Livestock (authored Point + pasture-linked)
+    expect(scene.placedAssets.livestock.length).toBe(3);
+    expect(scene.placedAssets.livestock.map((l) => l.species).sort()).toEqual(["cow", "goat", "horse"]);
+    const pip = scene.placedAssets.livestock.find((l) => l.instanceId === "goat_pip")!;
+    expect(pip.pastureId).toBe("pasture_cattle");
+    expect(pip.x).toBeGreaterThan(70);
+    expect(pip.x).toBeLessThan(104);
+
+    // Pastures, shelters, fixtures, bridges, barriers
+    expect(scene.placedAssets.pastures.length).toBe(1);
+    expect(scene.placedAssets.pastures[0].gateEdgeIndex).toBe(0); // south edge facing Pasture Track
+    expect(scene.placedAssets.buildings.length).toBe(1);
+    expect(scene.placedAssets.buildings[0].kind).toBe("barn");
+    expect(scene.placedAssets.fixtures.map((f) => f.kind).sort()).toEqual([
+      "haystack",
+      "water_trough",
+      "well",
+    ]);
+    expect(scene.placedAssets.bridges.length).toBe(1);
+    expect(scene.placedAssets.barriers.length).toBe(1);
+    expect(scene.placedAssets.barriers[0].kind).toBe("stone_wall");
+  });
 });

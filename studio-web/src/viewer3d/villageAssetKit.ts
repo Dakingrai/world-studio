@@ -1339,29 +1339,32 @@ export function buildCobbledPathMesh(
   const R = (a: number, b: number) => a + (b - a) * rng();
   const pick = <T,>(arr: T[]): T => arr[(rng() * arr.length) | 0];
 
-  const stones: Array<[number, number, number, number]> = [];
+  const stones: Array<[number, number, number, number, boolean]> = [];
   for (const spline of paths) {
     if (spline.points.length < 2) continue;
+    const isDirt = spline.surface === "dirt";
     const curve = new THREE.CatmullRomCurve3(
       spline.points.map(([wx, wy, wz]) => worldToThree(wx, wy, wz)),
     );
     const len = curve.getLength();
     if (len < 1.0) continue;
-    const halfW = spline.widthM * 0.44;
+    const halfW = spline.widthM * (isDirt ? 0.48 : 0.44);
+    const stepD = isDirt ? 0.56 : 0.52;
+    const stepO = isDirt ? 0.52 : 0.46;
 
-    for (let d = 0; d < len; d += 0.52) {
+    for (let d = 0; d < len; d += stepD) {
       const t = d / len;
       const p = curve.getPointAt(t);
       const tan = curve.getTangentAt(t);
       const nx = -tan.z;
       const nz = tan.x;
-      for (let o = -halfW; o <= halfW + 0.01; o += 0.46) {
-        if (rng() < 0.1) continue;
-        const tx = p.x + nx * (o + R(-0.1, 0.1)) + tan.x * R(-0.12, 0.12);
-        const tz = p.z + nz * (o + R(-0.1, 0.1)) + tan.z * R(-0.12, 0.12);
+      for (let o = -halfW; o <= halfW + 0.01; o += stepO) {
+        if (rng() < (isDirt ? 0.06 : 0.1)) continue;
+        const tx = p.x + nx * (o + R(-0.12, 0.12)) + tan.x * R(-0.14, 0.14);
+        const tz = p.z + nz * (o + R(-0.12, 0.12)) + tan.z * R(-0.14, 0.14);
         const gy = sampleThreeGroundY(tx, tz);
         if (gy === null) continue;
-        stones.push([tx, gy, tz, R(0.17, 0.27)]);
+        stones.push([tx, gy, tz, isDirt ? R(0.28, 0.42) : R(0.17, 0.27), isDirt]);
       }
     }
   }
@@ -1369,17 +1372,22 @@ export function buildCobbledPathMesh(
 
   const geo = new THREE.CylinderGeometry(0.92, 1.0, 1.0, 7, 1);
   const im = new THREE.InstancedMesh(geo, kit.materials.cobble, stones.length);
-  const pal = ["#efe5cf", "#e4d6ba", "#f4ecdb", "#d8ccb2", "#e9dcc0", "#cfc3ab"].map(col);
+  const cobblePal = ["#efe5cf", "#e4d6ba", "#f4ecdb", "#d8ccb2", "#e9dcc0", "#cfc3ab"].map(col);
+  const dirtPal = ["#c9b187", "#bda378", "#b59a6e", "#cfb991", "#c2a97e"].map(col);
   const m4 = new THREE.Matrix4();
   const q = new THREE.Quaternion();
   const e = new THREE.Euler();
 
-  stones.forEach(([tx, gy, tz, r], i) => {
-    e.set(R(-0.05, 0.05), R(0, 6.28), R(-0.05, 0.05));
+  stones.forEach(([tx, gy, tz, r, isDirt], i) => {
+    e.set(R(-0.04, 0.04), R(0, 6.28), R(-0.04, 0.04));
     q.setFromEuler(e);
-    m4.compose(new THREE.Vector3(tx, gy + 0.015, tz), q, new THREE.Vector3(r * R(1, 1.35), 0.09, r));
+    m4.compose(
+      new THREE.Vector3(tx, gy + (isDirt ? 0.01 : 0.015), tz),
+      q,
+      new THREE.Vector3(r * R(1, 1.35), isDirt ? 0.05 : 0.09, r),
+    );
     im.setMatrixAt(i, m4);
-    im.setColorAt(i, pick(pal));
+    im.setColorAt(i, pick(isDirt ? dirtPal : cobblePal));
   });
   im.instanceMatrix.needsUpdate = true;
   if (im.instanceColor) im.instanceColor.needsUpdate = true;
@@ -1762,6 +1770,10 @@ export function buildPainterlyTerrainAndMeadow(
       ) {
         return true;
       }
+    }
+    for (const fx of sceneData.placedAssets.fixtures) {
+      const r = (fx.kind === "well" ? 1.5 : 1.3) + pad;
+      if (Math.hypot(wx - fx.x, wy - fx.y) < r) return true;
     }
     return false;
   };

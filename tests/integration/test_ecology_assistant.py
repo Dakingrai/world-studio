@@ -301,3 +301,104 @@ def test_apply_revalidates_against_latest_world_state(tmp_path: Path) -> None:
     )
     assert stale_apply.status_code == 422
     assert "revalidation" in stale_apply.json()["detail"].lower()
+
+
+def test_ecology_proposal_can_register_missing_archetype_and_create_instances(
+    tmp_path: Path,
+) -> None:
+    fake_llm_output = {
+        "summary": "Register livestock and pasture schemas, then add a pasture and cow.",
+        "changes": [
+            {
+                "ref": None,
+                "summary": "Register Pasture Parcel schema",
+                "command_type": "RegisterArchetype",
+                "payload": {"yaml_content": PASTURE_ARCHETYPE_YAML},
+            },
+            {
+                "ref": None,
+                "summary": "Register Livestock schema",
+                "command_type": "RegisterArchetype",
+                "payload": {"yaml_content": LIVESTOCK_ARCHETYPE_YAML},
+            },
+            {
+                "ref": "cow_def",
+                "summary": "Create Cow definition",
+                "command_type": "CreateDefinition",
+                "payload": {
+                    "archetype_id": "livestock_animal",
+                    "name": "Meadow Cow",
+                    "properties": {"species": "cow"},
+                },
+            },
+            {
+                "ref": "pasture_1",
+                "summary": "Establish Lower Meadow Pasture",
+                "command_type": "CreateInstance",
+                "payload": {
+                    "archetype_id": "pasture_parcel",
+                    "name": "Lower Meadow Pasture",
+                    "properties": {"enclosure_style": "wooden_fence"},
+                    "geometry": {
+                        "geometry_type": "Polygon",
+                        "coordinates": [[[10, 10], [40, 10], [40, 40], [10, 40], [10, 10]]],
+                    },
+                },
+            },
+            {
+                "ref": "cow_1",
+                "summary": "Add cow Buttercup",
+                "command_type": "CreateInstance",
+                "payload": {
+                    "definition_id": "$ref:cow_def",
+                    "name": "Buttercup",
+                    "properties": {"life_stage": "adult"},
+                    "geometry": {"geometry_type": "Point", "coordinates": [25, 25]},
+                },
+            },
+            {
+                "ref": None,
+                "summary": "Link Buttercup to Lower Meadow Pasture",
+                "command_type": "CreateRelationship",
+                "payload": {
+                    "rel_type": "grazes_in",
+                    "source_kind": "instance",
+                    "source_id": "$ref:cow_1",
+                    "target_kind": "instance",
+                    "target_id": "$ref:pasture_1",
+                },
+            },
+        ],
+        "assumptions": ["Created standard pasture and livestock schemas."],
+        "questions": [],
+        "limitations": [],
+    }
+
+    provider = FakeLLMProvider(fake_llm_output)
+    app = create_app(tmp_path / "ws.sqlite3", llm_provider=provider)
+    client = TestClient(app)
+    w = client.post("/api/worlds", json={"name": "Fresh Village", "chunk_size_m": 256.0}).json()
+    wid = str(w["world_id"])
+    client.post(f"/api/worlds/{wid}/chunks/activate", json={"chunks": [[0, 0]]})
+
+    interp = client.post(
+        f"/api/worlds/{wid}/assistant/interpret",
+        json={"description": "Add a cow grazing in a wooden-fenced pasture."},
+    )
+    assert interp.status_code == 200, interp.text
+    prop = interp.json()
+    assert prop["validation_issues"] == []
+
+    applied = client.post(
+        f"/api/worlds/{wid}/assistant/apply",
+        json={"label": "Pasture + Cow", "changes": prop["changes"]},
+    )
+    assert applied.status_code == 200, applied.text
+    assert len(client.get(f"/api/worlds/{wid}/instances").json()) == 2
+    assert len(client.get(f"/api/worlds/{wid}/relationships").json()) == 1
+
+    # Undo reverts created instances and relationships in one click
+    undo = client.post(f"/api/worlds/{wid}/history/undo")
+    assert undo.status_code == 200, undo.text
+    assert client.get(f"/api/worlds/{wid}/instances").json() == []
+    assert client.get(f"/api/worlds/{wid}/relationships").json() == []

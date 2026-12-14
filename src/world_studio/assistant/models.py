@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from world_studio.core.types import PlanarGeometry
 
 AllowedProposalCommandType = Literal[
+    "RegisterArchetype",
     "CreateDefinition",
     "UpdateDefinition",
     "CreateInstance",

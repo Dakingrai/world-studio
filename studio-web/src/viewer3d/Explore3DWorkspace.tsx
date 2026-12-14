@@ -120,6 +120,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   const [showMoistureOverlay, setShowMoistureOverlay] = useState(true);
   const [showAmbientFlora, setShowAmbientFlora] = useState(true);
   const [showIllustrativeRoutine, setShowIllustrativeRoutine] = useState(true);
+  const [ambientSoundEnabled, setAmbientSoundEnabled] = useState(false);
   const [showLabels, setShowLabels] = useState(false);
   const [painterlyFilter, setPainterlyFilter] = useState(
     DEFAULT_VIEWER_CONFIG.defaultPainterlyFilter,
@@ -341,6 +342,10 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     rendererRef.current?.setSaturation(saturation);
   }, [saturation]);
 
+  useEffect(() => {
+    rendererRef.current?.setAmbientAudioEnabled(ambientSoundEnabled);
+  }, [ambientSoundEnabled]);
+
   // Update sun direction & sky/fog color in Three.js
   const seasonProgress =
     calendarMeta.daysPerYear > 0 ? currentDayOfYear / calendarMeta.daysPerYear : 0;
@@ -386,7 +391,11 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
         p.visualKind === "storage" ||
         p.visualKind === "field" ||
         p.visualKind === "school" ||
-        p.visualKind === "house"
+        p.visualKind === "house" ||
+        p.visualKind === "barn" ||
+        p.visualKind === "well" ||
+        p.visualKind === "bridge" ||
+        p.visualKind === "pasture"
       );
     });
     return rendererRef.current.projectAnchors(important, viewportSize.w, viewportSize.h);
@@ -883,6 +892,15 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
                   onChange={(e) => setShowIllustrativeRoutine(e.target.checked)}
                 />
                 <span>Illustrative routine (not simulated)</span>
+              </label>
+              <label className="world-toggle-row">
+                <input
+                  type="checkbox"
+                  data-testid="v3d-ambient-sound-toggle"
+                  checked={ambientSoundEnabled}
+                  onChange={(e) => setAmbientSoundEnabled(e.target.checked)}
+                />
+                <span>Ambient soundscape</span>
               </label>
               <label className="world-toggle-row">
                 <input

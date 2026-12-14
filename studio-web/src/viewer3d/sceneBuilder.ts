@@ -72,7 +72,15 @@ export type EntityVisualKind =
   | "storage"
   | "school"
   | "house"
+  | "barn"
   | "inhabitant"
+  | "livestock"
+  | "pasture"
+  | "well"
+  | "bridge"
+  | "fixture"
+  | "barrier"
+  | "path"
   | "equipment"
   | "other";
 
@@ -93,7 +101,7 @@ export interface PickableEntity3D {
 export interface PlacedBuildingAsset {
   instanceId: string;
   name: string;
-  kind: "house" | "school" | "granary";
+  kind: "house" | "school" | "granary" | "barn" | "stable" | "animal_shed";
   materialKind: "stone" | "wood";
   x: number;
   y: number;
@@ -192,6 +200,71 @@ export interface PlacedPathSpline {
   id: string;
   points: Vec3[];
   widthM: number;
+  surface?: "cobble" | "dirt";
+  isAuthoritative?: boolean;
+}
+
+export type LivestockSpeciesKind = "cow" | "goat" | "horse";
+
+export interface PlacedLivestockAsset {
+  instanceId: string;
+  name: string;
+  species: LivestockSpeciesKind;
+  x: number;
+  y: number;
+  z: number;
+  faceDir: [number, number];
+  ageYears: number;
+  scale: number;
+  coatColor: string | null;
+  pastureId: string | null;
+  placementKind: PlacementKind3D;
+  placementNote: string | null;
+  seed: number;
+}
+
+export interface PlacedPastureAsset {
+  instanceId: string;
+  name: string;
+  ccwRing: Array<[number, number]>;
+  cx: number;
+  cy: number;
+  baseZ: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  enclosureStyle: "split_rail" | "stone_wall" | "open";
+  gateEdgeIndex: number | null;
+  seed: number;
+}
+
+export interface PlacedFixtureAsset {
+  instanceId: string;
+  name: string;
+  kind: "well" | "water_trough" | "haystack";
+  x: number;
+  y: number;
+  z: number;
+  faceDir: [number, number];
+  seed: number;
+}
+
+export interface PlacedBridgeAsset {
+  instanceId: string;
+  name: string;
+  points: Vec3[];
+  widthM: number;
+  materialKind: "wood" | "stone";
+  seed: number;
+}
+
+export interface PlacedBarrierAsset {
+  instanceId: string;
+  name: string;
+  points: Vec3[];
+  kind: "split_rail" | "stone_wall";
+  seed: number;
 }
 
 export interface PlacedSceneAssetSet {
@@ -200,6 +273,11 @@ export interface PlacedSceneAssetSet {
   trees: PlacedTreeAsset[];
   ambientTrees: PlacedTreeAsset[];
   people: PlacedPersonAsset[];
+  livestock: PlacedLivestockAsset[];
+  pastures: PlacedPastureAsset[];
+  fixtures: PlacedFixtureAsset[];
+  bridges: PlacedBridgeAsset[];
+  barriers: PlacedBarrierAsset[];
   carts: PlacedCartAsset[];
   rivers: PlacedRiverAsset[];
   paths: PlacedPathSpline[];
@@ -816,6 +894,11 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     trees: [],
     ambientTrees: [],
     people: [],
+    livestock: [],
+    pastures: [],
+    fixtures: [],
+    bridges: [],
+    barriers: [],
     carts: [],
     rivers: [],
     paths: [],
@@ -1083,7 +1166,103 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   const buildingAnchors = new Map<string, SpatialAnchorInfo>();
   const fieldAnchors: SpatialAnchorInfo[] = [];
   const fieldAnchorById = new Map<string, SpatialAnchorInfo>();
+  const pastureAnchorById = new Map<string, SpatialAnchorInfo>();
   const exclusionZones: SpatialAnchorInfo[] = [];
+
+  // Client-side pastoral entity classifiers (ADR-006: read only plain fields / archetype IDs, zero engine semantics)
+  const detectLivestockSpecies = (
+    inst: InstanceRecord,
+    defn: DefinitionRecord | undefined,
+  ): LivestockSpeciesKind | null => {
+    const raw = [
+      getPlainField(inst, defn, ["species", "animal_species", "livestock_kind", "animal_kind"]),
+      defn?.name,
+      inst.archetype_id,
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    if (/\b(cow|cattle|ox|oxen|bull|calf|heifer|buffalo|zebu)\b/.test(raw)) return "cow";
+    if (/\b(goat|billy|nanny|kid)\b/.test(raw)) return "goat";
+    if (/\b(horse|mare|stallion|pony|foal|steed|draft_horse)\b/.test(raw)) return "horse";
+    return null;
+  };
+
+  const isPastureEntity = (inst: InstanceRecord, defn: DefinitionRecord | undefined): boolean => {
+    if (inst.geometry?.geometry_type !== "Polygon") return false;
+    const raw = [
+      inst.archetype_id,
+      defn?.name,
+      getPlainField(inst, defn, ["parcel_kind", "land_use", "pasture_kind", "enclosure_style"]),
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    return /\b(pasture|paddock|meadow|pen|enclosure|corral|grazing)\b/.test(raw);
+  };
+
+  const detectFixtureKind = (
+    inst: InstanceRecord,
+    defn: DefinitionRecord | undefined,
+  ): "well" | "water_trough" | "haystack" | null => {
+    const raw = [
+      getPlainField(inst, defn, ["fixture_kind", "structure_kind", "building_kind", "kind"]),
+      defn?.name,
+      inst.archetype_id,
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    if (/\b(well|water_well|village_well)\b/.test(raw)) return "well";
+    if (/\b(trough|water_trough|drinking_trough)\b/.test(raw)) return "water_trough";
+    if (/\b(haystack|hay_stack|hay_bale|hayrick)\b/.test(raw)) return "haystack";
+    return null;
+  };
+
+  const isBridgeEntity = (inst: InstanceRecord, defn: DefinitionRecord | undefined): boolean => {
+    if (inst.geometry?.geometry_type !== "LineString") return false;
+    const raw = [
+      inst.archetype_id,
+      defn?.name,
+      getPlainField(inst, defn, ["structure_kind", "building_kind", "bridge_kind"]),
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    return /\b(bridge|footbridge)\b/.test(raw);
+  };
+
+  const detectBarrierKind = (
+    inst: InstanceRecord,
+    defn: DefinitionRecord | undefined,
+  ): "split_rail" | "stone_wall" | null => {
+    if (inst.geometry?.geometry_type !== "LineString") return null;
+    const raw = [
+      inst.archetype_id,
+      defn?.name,
+      getPlainField(inst, defn, ["barrier_kind", "fence_kind", "enclosure_style", "structure_kind"]),
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    if (!/\b(fence|wall|barrier|split_rail|stone_wall|hedge|paddock_fence)\b/.test(raw)) return null;
+    return raw.includes("stone") || raw.includes("wall") ? "stone_wall" : "split_rail";
+  };
+
+  const isPathEntity = (inst: InstanceRecord, defn: DefinitionRecord | undefined): boolean => {
+    if (inst.geometry?.geometry_type !== "LineString") return false;
+    const raw = [
+      inst.archetype_id,
+      defn?.name,
+      getPlainField(inst, defn, ["path_kind", "road_kind", "structure_kind"]),
+    ]
+      .filter((v): v is string => typeof v === "string")
+      .join(" ")
+      .toLowerCase();
+    return /\b(path|lane|footpath|road|track|trail)\b/.test(raw);
+  };
+
+  let authoredPathCount = 0;
 
   for (const inst of input.instances) {
     if (inst.is_singleton || !inst.geometry) continue;
@@ -1095,12 +1274,76 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     const roles = new Set(arch?.spec.roles ?? []);
     if (roles.has("surface_water") || roles.has("inhabitant")) continue;
 
+    // Collect authored paths upfront so buildings, pastures & gates can align to them
+    if (isPathEntity(inst, defn)) {
+      const pts = inst.geometry.coordinates as number[][];
+      if (pts.length >= 2) {
+        const rawW = getPlainField(inst, defn, ["width_m", "width"]);
+        const surfRaw = String(
+          getPlainField(inst, defn, ["surface", "path_surface", "material"]) ?? "cobble",
+        ).toLowerCase();
+        const surface: "cobble" | "dirt" =
+          surfRaw.includes("dirt") || surfRaw.includes("earth") || surfRaw.includes("track")
+            ? "dirt"
+            : "cobble";
+        const widthM =
+          typeof rawW === "number" && rawW > 0.3 ? rawW : surface === "cobble" ? 2.4 : 1.65;
+        const pts3D: Vec3[] = pts.map((p) => [p[0], p[1], sampleTerrainZ(p[0], p[1]) ?? 0]);
+        placedAssets.paths.push({
+          id: inst.instance_id,
+          points: pts3D,
+          widthM,
+          surface,
+          isAuthoritative: true,
+        });
+        authoredPathCount++;
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        for (const p of pts3D) {
+          minX = Math.min(minX, p[0]);
+          minY = Math.min(minY, p[1]);
+          maxX = Math.max(maxX, p[0]);
+          maxY = Math.max(maxY, p[1]);
+        }
+        const mid = pts3D[Math.floor(pts3D.length / 2)];
+        pickables.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          archetypeId: inst.archetype_id,
+          visualKind: "path",
+          bounds: { min: [minX - widthM * 0.5, minY - widthM * 0.5, mid[2] - 0.2], max: [maxX + widthM * 0.5, maxY + widthM * 0.5, mid[2] + 0.5] },
+          labelAnchor: [mid[0], mid[1], mid[2] + 0.9],
+          subtitle: `${surface === "cobble" ? "Cobbled lane" : "Dirt footpath"} (${widthM.toFixed(1)} m)`,
+          storageRatio: null,
+          growthProgress: null,
+          placementKind: "authored",
+          placementNote: null,
+        });
+      }
+      continue;
+    }
+
+    const isLivestock = detectLivestockSpecies(inst, defn) !== null;
+    const isPasture = isPastureEntity(inst, defn);
+    const isFixture = detectFixtureKind(inst, defn) !== null;
+    const isBridge = isBridgeEntity(inst, defn);
+    const isBarrier = detectBarrierKind(inst, defn) !== null;
+
     const powerVal = getFieldBySemantic(arch, inst, defn, "power_source");
     const isEquip =
       powerVal !== undefined ||
       inst.archetype_id.includes("cart") ||
       inst.archetype_id.includes("tool");
-    const isBuilding = !roles.has("habitat_species") && !isEquip;
+    const isBuilding =
+      !roles.has("habitat_species") &&
+      !isEquip &&
+      !isLivestock &&
+      !isPasture &&
+      !isFixture &&
+      !isBridge &&
+      !isBarrier;
 
     if (inst.geometry.geometry_type === "Polygon") {
       const poly = analyzePolygonFootprint(inst.geometry.coordinates);
@@ -1120,6 +1363,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         };
         exclusionZones.push(info);
         if (isBuilding) buildingAnchors.set(inst.instance_id, info);
+        else if (isPasture) pastureAnchorById.set(inst.instance_id, info);
         else if (roles.has("habitat_species")) {
           fieldAnchors.push(info);
           fieldAnchorById.set(inst.instance_id, info);
@@ -1132,7 +1376,11 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         name: inst.name,
         cx: px,
         cy: py,
-        radiusM: roles.has("habitat_species") ? cfg.plants.wildTreeCrownRadiusM : isEquip ? 2.0 : 5.2,
+        radiusM: roles.has("habitat_species")
+          ? cfg.plants.wildTreeCrownRadiusM
+          : isEquip || isFixture || isLivestock
+            ? 2.2
+            : 5.2,
         ring: null,
         isBuilding,
       };
@@ -1270,41 +1518,47 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         return [px, py];
       };
 
-      const spinePts3D: Vec3[] = rawSpine2D.map(([wx, wy]) => {
-        const [cx2, cy2] = pushOutOfBuildings(wx, wy);
-        return [cx2, cy2, sampleTerrainZ(cx2, cy2) ?? 0];
-      });
-      placedAssets.paths.push({
-        id: "village_main_lane",
-        points: spinePts3D,
-        widthM: 2.5,
-      });
+      if (authoredPathCount === 0) {
+        const spinePts3D: Vec3[] = rawSpine2D.map(([wx, wy]) => {
+          const [cx2, cy2] = pushOutOfBuildings(wx, wy);
+          return [cx2, cy2, sampleTerrainZ(cx2, cy2) ?? 0];
+        });
+        placedAssets.paths.push({
+          id: "village_main_lane",
+          points: spinePts3D,
+          widthM: 2.5,
+          surface: "cobble",
+          isAuthoritative: false,
+        });
 
-      // Optional field/river spur path from mid-village toward nearest floodplain field
-      const nearField = fieldAnchors
-        .filter((f) => Math.hypot(f.cx - mx, f.cy - my) < 95.0)
-        .sort((a, b) => Math.hypot(a.cx - mx, a.cy - my) - Math.hypot(b.cx - mx, b.cy - my))[0];
-      if (nearField && spinePts3D.length >= 3) {
-        const midPt = spinePts3D[Math.min(2, spinePts3D.length - 1)];
-        const dx = nearField.cx - midPt[0];
-        const dy = nearField.cy - midPt[1];
-        const len = Math.hypot(dx, dy);
-        if (len > nearField.radiusM + 8.0) {
-          const endDist = len - (nearField.radiusM + 2.5);
-          const ex2 = midPt[0] + (dx / len) * endDist;
-          const ey2 = midPt[1] + (dy / len) * endDist;
-          const mx2 = 0.5 * (midPt[0] + ex2) - (dy / len) * 2.2;
-          const my2 = 0.5 * (midPt[1] + ey2) + (dx / len) * 2.2;
-          const [cmx, cmy] = pushOutOfBuildings(mx2, my2);
-          placedAssets.paths.push({
-            id: "village_field_spur",
-            points: [
-              [midPt[0], midPt[1], midPt[2]],
-              [cmx, cmy, sampleTerrainZ(cmx, cmy) ?? 0],
-              [ex2, ey2, sampleTerrainZ(ex2, ey2) ?? 0],
-            ],
-            widthM: 1.7,
-          });
+        // Optional field/river spur path from mid-village toward nearest floodplain field
+        const nearField = fieldAnchors
+          .filter((f) => Math.hypot(f.cx - mx, f.cy - my) < 95.0)
+          .sort((a, b) => Math.hypot(a.cx - mx, a.cy - my) - Math.hypot(b.cx - mx, b.cy - my))[0];
+        if (nearField && spinePts3D.length >= 3) {
+          const midPt = spinePts3D[Math.min(2, spinePts3D.length - 1)];
+          const dx = nearField.cx - midPt[0];
+          const dy = nearField.cy - midPt[1];
+          const len = Math.hypot(dx, dy);
+          if (len > nearField.radiusM + 8.0) {
+            const endDist = len - (nearField.radiusM + 2.5);
+            const ex2 = midPt[0] + (dx / len) * endDist;
+            const ey2 = midPt[1] + (dy / len) * endDist;
+            const mx2 = 0.5 * (midPt[0] + ex2) - (dy / len) * 2.2;
+            const my2 = 0.5 * (midPt[1] + ey2) + (dx / len) * 2.2;
+            const [cmx, cmy] = pushOutOfBuildings(mx2, my2);
+            placedAssets.paths.push({
+              id: "village_field_spur",
+              points: [
+                [midPt[0], midPt[1], midPt[2]],
+                [cmx, cmy, sampleTerrainZ(cmx, cmy) ?? 0],
+                [ex2, ey2, sampleTerrainZ(ex2, ey2) ?? 0],
+              ],
+              widthM: 1.7,
+              surface: "dirt",
+              isAuthoritative: false,
+            });
+          }
         }
       }
     }
@@ -1628,7 +1882,328 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       continue;
     }
 
+    // --- D2. LIVESTOCK (Authoritative Cows, Goats, Horses) ---
+    const livestockSpecies = detectLivestockSpecies(inst, defn);
+    if (livestockSpecies) {
+      // Find linked pasture via relationships (kept_at / grazes_in / located_in)
+      let linkedPasture: SpatialAnchorInfo | null = null;
+      for (const rel of input.relationships ?? []) {
+        if (rel.source_id === inst.instance_id && pastureAnchorById.has(rel.target_id)) {
+          linkedPasture = pastureAnchorById.get(rel.target_id) ?? null;
+          break;
+        }
+        if (rel.target_id === inst.instance_id && pastureAnchorById.has(rel.source_id)) {
+          linkedPasture = pastureAnchorById.get(rel.source_id) ?? null;
+          break;
+        }
+      }
+
+      let lx = 0;
+      let ly = 0;
+      let placementKind: PlacementKind3D = "authored";
+      let placementNote: string | null = null;
+
+      if (inst.geometry && inst.geometry.geometry_type === "Point") {
+        const coords = inst.geometry.coordinates as [number, number];
+        lx = coords[0];
+        ly = coords[1];
+      } else if (linkedPasture) {
+        const angle = ((entSeed >>> 0) % 360) * (Math.PI / 180);
+        const rad = Math.min(linkedPasture.radiusM * 0.52, 2.0 + (((entSeed >>> 8) % 100) / 100) * (linkedPasture.radiusM * 0.45));
+        lx = linkedPasture.cx + Math.cos(angle) * rad;
+        ly = linkedPasture.cy + Math.sin(angle) * rad;
+        placementKind = "illustrative_dwelling";
+        placementNote = `Placed inside linked pasture ${linkedPasture.name}`;
+      } else {
+        continue;
+      }
+
+      const lz = sampleTerrainZ(lx, ly) ?? 0;
+      const rawAge = getPlainField(inst, defn, ["age_years", "age"]);
+      const ageYr = typeof rawAge === "number" && rawAge >= 0 ? rawAge : 4.0;
+      const scale = clamp(0.65 + (ageYr / 3.0) * 0.35, 0.65, 1.08);
+      const rawCoat = getPlainField(inst, defn, ["coat_color", "color", "coat"]);
+      const coatColor = typeof rawCoat === "string" && rawCoat.trim() ? rawCoat.trim() : null;
+      const rawYaw = getPlainField(inst, defn, ["orientation_deg", "yaw_deg"]);
+      const yaw =
+        typeof rawYaw === "number" && Number.isFinite(rawYaw)
+          ? (rawYaw * Math.PI) / 180
+          : (((entSeed >>> 4) % 360) * Math.PI) / 180;
+      const faceDir: [number, number] = [Math.cos(yaw), Math.sin(yaw)];
+
+      const approxH = livestockSpecies === "horse" ? 1.85 * scale : livestockSpecies === "cow" ? 1.45 * scale : 0.95 * scale;
+      const approxR = livestockSpecies === "goat" ? 0.65 : 1.15;
+      expandBounds(lx, ly, lz + approxH);
+
+      placedAssets.livestock.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        species: livestockSpecies,
+        x: lx,
+        y: ly,
+        z: lz,
+        faceDir,
+        ageYears: ageYr,
+        scale,
+        coatColor,
+        pastureId: linkedPasture?.instanceId ?? null,
+        placementKind,
+        placementNote,
+        seed: entSeed,
+      });
+
+      const speciesLabel =
+        livestockSpecies === "cow" ? "Cow" : livestockSpecies === "goat" ? "Goat" : "Horse";
+      pickables.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        archetypeId: inst.archetype_id,
+        visualKind: "livestock",
+        bounds: {
+          min: [lx - approxR, ly - approxR, lz],
+          max: [lx + approxR, ly + approxR, lz + approxH + 0.2],
+        },
+        labelAnchor: [lx, ly, lz + approxH + 0.45],
+        subtitle: `${speciesLabel}${coatColor ? ` · ${coatColor}` : ""}`,
+        storageRatio: null,
+        growthProgress: null,
+        placementKind,
+        placementNote,
+      });
+      continue;
+    }
+
     if (!inst.geometry) continue;
+    if (isPathEntity(inst, defn)) continue;
+
+    // --- A2. AUTHORED BRIDGES (Wooden / Stone Footbridge LineString) ---
+    if (isBridgeEntity(inst, defn)) {
+      const rawPts = inst.geometry.coordinates as number[][];
+      if (rawPts.length >= 2) {
+        const rawW = getPlainField(inst, defn, ["width_m", "width"]);
+        const widthM = typeof rawW === "number" && rawW > 0.5 ? rawW : 2.3;
+        const matHint = String(
+          getPlainField(inst, defn, ["primary_material_id", "primary_material", "material"]) ?? "wood",
+        ).toLowerCase();
+        const materialKind: "wood" | "stone" = matHint.includes("stone") ? "stone" : "wood";
+        const pts3D: Vec3[] = rawPts.map((p) => [p[0], p[1], sampleTerrainZ(p[0], p[1]) ?? 0]);
+        placedAssets.bridges.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          points: pts3D,
+          widthM,
+          materialKind,
+          seed: entSeed,
+        });
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        let maxZ = Number.NEGATIVE_INFINITY;
+        for (const p of pts3D) {
+          minX = Math.min(minX, p[0]);
+          minY = Math.min(minY, p[1]);
+          maxX = Math.max(maxX, p[0]);
+          maxY = Math.max(maxY, p[1]);
+          maxZ = Math.max(maxZ, p[2]);
+        }
+        const mid = pts3D[Math.floor(pts3D.length / 2)];
+        expandBounds(maxX, maxY, maxZ + 1.8);
+        pickables.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          archetypeId: inst.archetype_id,
+          visualKind: "bridge",
+          bounds: { min: [minX - widthM * 0.5, minY - widthM * 0.5, mid[2] - 0.5], max: [maxX + widthM * 0.5, maxY + widthM * 0.5, maxZ + 1.8] },
+          labelAnchor: [mid[0], mid[1], maxZ + 1.9],
+          subtitle: `${materialKind === "stone" ? "Stone" : "Wooden"} bridge (${widthM.toFixed(1)} m)`,
+          storageRatio: null,
+          growthProgress: null,
+          placementKind: "authored",
+          placementNote: null,
+        });
+      }
+      continue;
+    }
+
+    // --- A3. AUTHORED BARRIERS (Split-rail Fences & Dry-stone Walls) ---
+    const barrierKind = detectBarrierKind(inst, defn);
+    if (barrierKind) {
+      const rawPts = inst.geometry.coordinates as number[][];
+      if (rawPts.length >= 2) {
+        const pts3D: Vec3[] = rawPts.map((p) => [p[0], p[1], sampleTerrainZ(p[0], p[1]) ?? 0]);
+        placedAssets.barriers.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          points: pts3D,
+          kind: barrierKind,
+          seed: entSeed,
+        });
+        let minX = Number.POSITIVE_INFINITY;
+        let minY = Number.POSITIVE_INFINITY;
+        let maxX = Number.NEGATIVE_INFINITY;
+        let maxY = Number.NEGATIVE_INFINITY;
+        let maxZ = Number.NEGATIVE_INFINITY;
+        for (const p of pts3D) {
+          minX = Math.min(minX, p[0]);
+          minY = Math.min(minY, p[1]);
+          maxX = Math.max(maxX, p[0]);
+          maxY = Math.max(maxY, p[1]);
+          maxZ = Math.max(maxZ, p[2]);
+        }
+        const mid = pts3D[Math.floor(pts3D.length / 2)];
+        pickables.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          archetypeId: inst.archetype_id,
+          visualKind: "barrier",
+          bounds: { min: [minX - 0.4, minY - 0.4, mid[2]], max: [maxX + 0.4, maxY + 0.4, maxZ + 1.3] },
+          labelAnchor: [mid[0], mid[1], maxZ + 1.3],
+          subtitle: barrierKind === "stone_wall" ? "Dry-stone wall" : "Split-rail fence",
+          storageRatio: null,
+          growthProgress: null,
+          placementKind: "authored",
+          placementNote: null,
+        });
+      }
+      continue;
+    }
+
+    // --- A4. AUTHORED PASTURES (Fenced / Stone-walled Grazing Polygons with Gate) ---
+    if (isPastureEntity(inst, defn)) {
+      const poly = analyzePolygonFootprint(inst.geometry.coordinates);
+      if (poly && poly.ccwRing.length >= 3) {
+        const styleRaw = String(
+          getPlainField(inst, defn, ["enclosure_style", "fence_style", "barrier_kind", "material"]) ??
+            "split_rail",
+        ).toLowerCase();
+        const enclosureStyle: "split_rail" | "stone_wall" | "open" =
+          styleRaw.includes("open") || styleRaw.includes("none")
+            ? "open"
+            : styleRaw.includes("stone") || styleRaw.includes("wall")
+              ? "stone_wall"
+              : "split_rail";
+
+        // Pick the polygon edge closest to any village path for the wooden pasture gate
+        let gateEdgeIndex: number | null = null;
+        if (enclosureStyle !== "open") {
+          const explicitEdge = getPlainField(inst, defn, ["gate_edge_index", "gate_edge"]);
+          if (
+            typeof explicitEdge === "number" &&
+            Number.isInteger(explicitEdge) &&
+            explicitEdge >= 0 &&
+            explicitEdge < poly.ccwRing.length
+          ) {
+            gateEdgeIndex = explicitEdge;
+          } else {
+            let bestEdge = 0;
+            let bestDist = Number.POSITIVE_INFINITY;
+            const ring = poly.ccwRing;
+            const pathTargets: Array<[number, number]> = [];
+            for (const p of placedAssets.paths) {
+              for (const pt of p.points) pathTargets.push([pt[0], pt[1]]);
+            }
+            if (pathTargets.length === 0) pathTargets.push([spineOriginX, spineOriginY]);
+            for (let ei = 0; ei < ring.length; ei++) {
+              const a = ring[ei];
+              const b = ring[(ei + 1) % ring.length];
+              if (Math.hypot(b[0] - a[0], b[1] - a[1]) < 2.6) continue;
+              const mxEdge = 0.5 * (a[0] + b[0]);
+              const myEdge = 0.5 * (a[1] + b[1]);
+              for (const [tx, ty] of pathTargets) {
+                const d = Math.hypot(mxEdge - tx, myEdge - ty);
+                if (d < bestDist) {
+                  bestDist = d;
+                  bestEdge = ei;
+                }
+              }
+            }
+            gateEdgeIndex = bestEdge;
+          }
+        }
+
+        const baseZ = sampleTerrainZ(poly.cx, poly.cy) ?? 0;
+        expandBounds(poly.maxX, poly.maxY, baseZ + 1.4);
+        placedAssets.pastures.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          ccwRing: poly.ccwRing,
+          cx: poly.cx,
+          cy: poly.cy,
+          baseZ,
+          minX: poly.minX,
+          minY: poly.minY,
+          maxX: poly.maxX,
+          maxY: poly.maxY,
+          enclosureStyle,
+          gateEdgeIndex,
+          seed: entSeed,
+        });
+        pickables.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          archetypeId: inst.archetype_id,
+          visualKind: "pasture",
+          bounds: { min: [poly.minX, poly.minY, baseZ], max: [poly.maxX, poly.maxY, baseZ + 1.5] },
+          labelAnchor: [poly.cx, poly.cy, baseZ + 2.0],
+          subtitle:
+            enclosureStyle === "stone_wall"
+              ? "Stone-walled pasture"
+              : enclosureStyle === "open"
+                ? "Open meadow pasture"
+                : "Fenced pasture",
+          storageRatio: null,
+          growthProgress: null,
+          placementKind: "authored",
+          placementNote: null,
+        });
+      }
+      continue;
+    }
+
+    // --- A5. AUTHORED FIXTURES (Stone Well, Water Trough, Haystack) ---
+    const fixtureKind = detectFixtureKind(inst, defn);
+    if (fixtureKind && inst.geometry.geometry_type === "Point") {
+      const [fx, fy] = inst.geometry.coordinates as [number, number];
+      const fz = sampleTerrainZ(fx, fy) ?? 0;
+      const rawYaw = getPlainField(inst, defn, ["orientation_deg", "yaw_deg"]);
+      const fDir: [number, number] =
+        typeof rawYaw === "number" && Number.isFinite(rawYaw)
+          ? [Math.cos((rawYaw * Math.PI) / 180), Math.sin((rawYaw * Math.PI) / 180)]
+          : resolveStreetFacingDir(fx, fy, 0.0);
+      const fh = fixtureKind === "well" ? 2.8 : fixtureKind === "haystack" ? 2.1 : 0.9;
+      const fr = fixtureKind === "well" ? 1.4 : fixtureKind === "haystack" ? 1.7 : 1.1;
+      expandBounds(fx, fy, fz + fh);
+      placedAssets.fixtures.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        kind: fixtureKind,
+        x: fx,
+        y: fy,
+        z: fz,
+        faceDir: fDir,
+        seed: entSeed,
+      });
+      pickables.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        archetypeId: inst.archetype_id,
+        visualKind: fixtureKind === "well" ? "well" : "fixture",
+        bounds: { min: [fx - fr, fy - fr, fz], max: [fx + fr, fy + fr, fz + fh] },
+        labelAnchor: [fx, fy, fz + fh + 0.5],
+        subtitle:
+          fixtureKind === "well"
+            ? "Village stone well"
+            : fixtureKind === "water_trough"
+              ? "Water trough"
+              : "Haystack",
+        storageRatio: null,
+        growthProgress: null,
+        placementKind: "authored",
+        placementNote: null,
+      });
+      continue;
+    }
 
     // --- A. SURFACE WATER (River Strip seated inside carved banks) ---
     if (roles.has("surface_water") && inst.geometry.geometry_type === "LineString") {
@@ -2035,18 +2610,41 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       continue;
     }
 
-    // --- F. HOUSES & SCHOOLHOUSE ---
+    // --- F. HOUSES, SCHOOLHOUSE & AGRICULTURAL SHELTERS (Barn / Stable / Animal Shed) ---
     const kindHint = String(
       getPlainField(inst, defn, ["building_kind", "purpose", "function"]) ?? inst.name,
     ).toLowerCase();
     const isSchool = kindHint.includes("school");
+    const isBarn = !isSchool && /\b(barn|hay_barn|cattle_barn)\b/.test(kindHint);
+    const isStable = !isSchool && !isBarn && /\b(stable|stables|horse_stable)\b/.test(kindHint);
+    const isAnimalShed =
+      !isSchool &&
+      !isBarn &&
+      !isStable &&
+      /\b(shed|shelter|goat_shed|cattle_shed|animal_shed|pen_shelter|lean_to)\b/.test(kindHint);
+    const buildingKind: PlacedBuildingAsset["kind"] = isSchool
+      ? "school"
+      : isBarn
+        ? "barn"
+        : isStable
+          ? "stable"
+          : isAnimalShed
+            ? "animal_shed"
+            : "house";
+    const isAgriShelter = isBarn || isStable || isAnimalShed;
     const matHint = String(
       getPlainField(inst, defn, ["primary_material_id", "primary_material", "material"]) ?? "",
     );
-    const matStyle = resolveMaterialStyle(matHint, cfg);
+    const matStyle = resolveMaterialStyle(matHint || (isAgriShelter ? "wood" : ""), cfg);
     const dims = isSchool ? cfg.buildings.school : cfg.buildings.house;
     const wallH =
-      typeof rawHeightM === "number" && rawHeightM > 0 ? rawHeightM : dims.wallHeightM;
+      typeof rawHeightM === "number" && rawHeightM > 0
+        ? rawHeightM
+        : isAnimalShed
+          ? 2.4
+          : isStable
+            ? 2.9
+            : dims.wallHeightM;
     const yawRad = explicitYawRad ?? polyInfo?.inferredYawRad ?? 0.0;
     const frontDir: [number, number] =
       explicitYawRad !== null
@@ -2092,11 +2690,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     expandBounds(ex + wSpan, ey + dSpan, topZ);
 
     const isWood =
-      matHint.toLowerCase().includes("wood") || matHint.toLowerCase().includes("timber");
+      isAgriShelter ||
+      matHint.toLowerCase().includes("wood") ||
+      matHint.toLowerCase().includes("timber");
     placedAssets.buildings.push({
       instanceId: inst.instance_id,
       name: inst.name,
-      kind: isSchool ? "school" : "house",
+      kind: buildingKind,
       materialKind: isWood ? "wood" : "stone",
       x: ex,
       y: ey,
@@ -2112,11 +2712,20 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       seed: entSeed,
     });
 
+    const buildingLabel = isSchool
+      ? "School"
+      : isBarn
+        ? "Barn"
+        : isStable
+          ? "Stable"
+          : isAnimalShed
+            ? "Animal Shelter"
+            : "Building";
     pickables.push({
       instanceId: inst.instance_id,
       name: inst.name,
       archetypeId: inst.archetype_id,
-      visualKind: isSchool ? "school" : "house",
+      visualKind: isSchool ? "school" : isAgriShelter ? "barn" : "house",
       bounds: {
         min: [
           polyInfo ? polyInfo.minX - 0.6 : ex - wSpan * 0.6,
@@ -2130,7 +2739,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         ],
       },
       labelAnchor: [ex, ey, topZ + 1.0],
-      subtitle: `${isSchool ? "School" : "Building"}${matHint ? ` (${matHint.replace(/^mat_/, "")})` : ""}`,
+      subtitle: `${buildingLabel}${matHint ? ` (${matHint.replace(/^mat_/, "")})` : ""}`,
       storageRatio: null,
       growthProgress: null,
       placementKind: "authored",

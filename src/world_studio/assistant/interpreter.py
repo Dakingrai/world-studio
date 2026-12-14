@@ -21,6 +21,7 @@ from world_studio.assistant.provider import LLMProvider
 from world_studio.core.errors import NotFoundError, ValidationError
 from world_studio.core.types import PlanarGeometry
 from world_studio.persistence.queries import ReadRepository
+from world_studio.schemas_entities.archetype_loader import parse_archetype_yaml
 from world_studio.schemas_entities.models import ArchetypeKind, RegisteredArchetype
 from world_studio.schemas_entities.validator import (
     validate_geometry_against_spec,
@@ -36,12 +37,18 @@ existing instances, and supported commands.
 
 STRICT RULES:
 1. Return ONLY a valid JSON object matching the exact response schema below.
-2. Reuse existing registered archetypes, definitions, and instances whenever possible. Never invent
-   archetype_ids that are not in registered_archetypes.
+2. Reuse existing registered archetypes, definitions, and instances whenever possible.
+   ONLY if a requested Ecology concept (such as livestock, pastures, or pastoral fixtures like
+   water troughs/haystacks) has NO suitable registered archetype in registered_archetypes, emit a
+   "RegisterArchetype" change BEFORE creating definitions or instances that use it.
+   For 3D visual compatibility when registering pastoral archetypes:
+   - Livestock: kind "entity_pair", geometry Point (required), definition_fields with species (enum: [cow, goat, horse], required: true), allowed_relationships: [grazes_in, kept_at].
+   - Pasture: kind "instance_only", geometry Polygon (required), instance_fields with enclosure_style (enum: [wooden_fence, stone_wall, open]), allowed_relationships: [grazes_in, adjacent_to].
 3. Never create duplicates of entities that already exist; use UpdateInstance or UpdateDefinition
    to modify existing ones, or leave untouched entities alone.
 4. Never delete existing entities just because they were omitted from the text.
 5. Only use these command_type values:
+   - "RegisterArchetype": payload has {yaml_content} (valid World Studio YAML archetype spec)
    - "CreateDefinition": payload has {archetype_id, name, properties}
    - "UpdateDefinition": payload has {definition_id, name?, properties}
    - "CreateInstance": payload has {archetype_id?, definition_id?, name, properties, geometry?}
@@ -72,7 +79,7 @@ RESPONSE JSON SCHEMA:
     {
       "ref": "optional_temp_ref_id_or_null",
       "summary": "Human-readable one-line description of this change",
-      "command_type": "CreateDefinition | UpdateDefinition | CreateInstance | UpdateInstance | CreateRelationship",
+      "command_type": "RegisterArchetype | CreateDefinition | UpdateDefinition | CreateInstance | UpdateInstance | CreateRelationship",
       "payload": { ... }
     }
   ],
@@ -146,7 +153,36 @@ def validate_ecology_changes(
 
     for idx, ch in enumerate(changes):
         p = ch.payload
-        if ch.command_type == "CreateDefinition":
+        if ch.command_type == "RegisterArchetype":
+            yaml_content = str(p.get("yaml_content") or "").strip()
+            if not yaml_content:
+                issues.append(
+                    ValidationIssue(step_index=idx, message="RegisterArchetype requires yaml_content")
+                )
+                continue
+            try:
+                spec, _spec_dict, spec_sha = parse_archetype_yaml(yaml_content)
+            except ValidationError as exc:
+                issues.append(
+                    ValidationIssue(step_index=idx, message=f"Invalid archetype YAML: {exc}")
+                )
+                continue
+            existing_ver = (
+                latest_archs[spec.archetype_id].archetype_version
+                if spec.archetype_id in latest_archs
+                else 0
+            )
+            latest_archs[spec.archetype_id] = RegisteredArchetype(
+                world_id=world_id,
+                archetype_id=spec.archetype_id,
+                archetype_version=existing_ver + 1,
+                spec=spec,
+                spec_sha256=spec_sha,
+                registered_event_seq=0,
+                registered_at="2026-01-01T00:00:00.000000Z",
+            )
+
+        elif ch.command_type == "CreateDefinition":
             arch_id = str(p.get("archetype_id") or "")
             arch = latest_archs.get(arch_id)
             if arch is None:

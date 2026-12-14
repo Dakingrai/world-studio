@@ -58,6 +58,7 @@ from world_studio.core.commands.models import (
 from world_studio.core.errors import (
     AssistantUnavailableError,
     ConflictError,
+    DuplicateArchetypeVersionError,
     NotFoundError,
     ValidationError,
     WorldStudioError,
@@ -1156,14 +1157,31 @@ def create_app(
                 f"Proposal failed revalidation against current world state: {joined}"
             )
 
-        steps: list[BatchStepInput] = [
-            BatchStepInput(
-                ref=ch.ref,
-                command_type=ch.command_type,
-                payload=dict(ch.payload),
-            )
-            for ch in body.changes
-        ]
+        # Register any newly proposed archetypes first (immutable schema records)
+        registered_archetypes: list[dict[str, Any]] = []
+        steps: list[BatchStepInput] = []
+        for ch in body.changes:
+            if ch.command_type == "RegisterArchetype":
+                try:
+                    reg_res = bus.execute(
+                        RegisterArchetypeCommand(
+                            world_id=world_id,
+                            yaml_content=str(ch.payload.get("yaml_content") or ""),
+                            source_filename="assistant_proposal.yaml",
+                        )
+                    )
+                    registered_archetypes.append(reg_res.data)
+                except DuplicateArchetypeVersionError:
+                    # Identical schema already registered — safe to continue
+                    pass
+            else:
+                steps.append(
+                    BatchStepInput(
+                        ref=ch.ref,
+                        command_type=ch.command_type,
+                        payload=dict(ch.payload),
+                    )
+                )
 
         # Persist the updated Ecology description note atomically if provided
         if body.description is not None and body.description.strip():
@@ -1196,6 +1214,14 @@ def create_app(
                 )
             )
 
+        if not steps:
+            return {
+                "world_id": world_id,
+                "event_seq": repo.get_undo_state(world_id).last_event_seq,
+                "command_type": "RegisterArchetype",
+                "data": {"registered_archetypes": registered_archetypes},
+            }
+
         res = bus.execute(
             ExecuteCommandBatchCommand(
                 world_id=world_id,
@@ -1203,7 +1229,10 @@ def create_app(
                 steps=steps,
             )
         )
-        return res.model_dump(mode="json")
+        out = res.model_dump(mode="json")
+        if registered_archetypes:
+            out["data"]["registered_archetypes"] = registered_archetypes
+        return out
 
     dist_dir = Path(__file__).resolve().parents[3] / "studio-web" / "dist"
     if dist_dir.is_dir():
