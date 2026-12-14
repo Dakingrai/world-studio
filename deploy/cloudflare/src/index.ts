@@ -31,6 +31,7 @@ export class WorldStudioContainer extends Container<Env> {
     if (!this.hydratePromise) {
       this.hydratePromise = (async () => {
         try {
+          await this.startAndWaitForPorts();
           const obj = await this.env.WORLD_DATA.get(R2_DB_KEY);
           if (obj) {
             const bytes = await obj.arrayBuffer();
@@ -41,6 +42,9 @@ export class WorldStudioContainer extends Container<Env> {
                 headers: { "content-type": "application/octet-stream" },
               }),
             );
+            if (!res.ok) {
+              throw new Error(`_internal/db PUT returned ${res.status}`);
+            }
             console.log(
               JSON.stringify({
                 event: "r2_hydrate",
