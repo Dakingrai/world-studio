@@ -120,6 +120,7 @@ export const EcologyWorkspace: React.FC<EcologyWorkspaceProps> = ({
 
   // Assistant state
   const [assistantStatus, setAssistantStatus] = useState<AssistantStatus | null>(null);
+  const [selectedModel, setSelectedModel] = useState<string>("");
   const [interpretBusy, setInterpretBusy] = useState(false);
   const [applyBusy, setApplyBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -151,7 +152,10 @@ export const EcologyWorkspace: React.FC<EcologyWorkspaceProps> = ({
     void api
       .getAssistantStatus()
       .then((st) => {
-        if (active) setAssistantStatus(st);
+        if (active) {
+          setAssistantStatus(st);
+          setSelectedModel((prev) => prev || st.model || st.available_models?.[0] || "");
+        }
       })
       .catch(() => {
         if (active) setAssistantStatus(null);
@@ -265,6 +269,7 @@ export const EcologyWorkspace: React.FC<EcologyWorkspaceProps> = ({
 
       const nextProposal = await api.interpretEcology(world.world_id, {
         description: descriptionText,
+        model: selectedModel || null,
         spatial_context,
         clarification_answers,
         refinement_instruction: opts?.refinement?.trim() || null,
@@ -464,6 +469,23 @@ export const EcologyWorkspace: React.FC<EcologyWorkspaceProps> = ({
                       AI not configured (manual editing still works)
                     </span>
                   )}
+                  {assistantStatus?.configured &&
+                    (assistantStatus.available_models?.length ?? 0) > 0 && (
+                      <select
+                        aria-label="AI Model"
+                        data-testid="ecology-model-select"
+                        className="studio-world-select"
+                        value={selectedModel}
+                        disabled={interpretBusy}
+                        onChange={(e) => setSelectedModel(e.target.value)}
+                      >
+                        {(assistantStatus.available_models ?? []).map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    )}
                   <button
                     type="button"
                     className="studio-btn primary"

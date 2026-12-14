@@ -386,6 +386,7 @@ class EcologyInterpreter:
         raw = self._provider.complete_json(
             system_prompt=_SYSTEM_PROMPT,
             user_prompt=json.dumps(user_payload, ensure_ascii=False),
+            model=req.model,
         )
 
         changes: list[ProposedChange] = []

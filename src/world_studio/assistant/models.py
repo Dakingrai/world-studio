@@ -25,6 +25,7 @@ class AssistantStatus(BaseModel):
     configured: bool
     provider: str
     model: str | None = None
+    available_models: list[str] = Field(default_factory=list)
     message: str = ""
 
 
@@ -47,6 +48,7 @@ class InterpretEcologyRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     description: str = Field(min_length=1)
+    model: str | None = None
     spatial_context: SpatialContextInput | None = None
     clarification_answers: list[ClarificationAnswer] = Field(default_factory=list)
     refinement_instruction: str | None = None

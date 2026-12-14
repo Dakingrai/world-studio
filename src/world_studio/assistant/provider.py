@@ -21,7 +21,9 @@ class LLMProvider(Protocol):
 
     def status(self) -> AssistantStatus: ...
 
-    def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]: ...
+    def complete_json(
+        self, *, system_prompt: str, user_prompt: str, model: str | None = None
+    ) -> dict[str, Any]: ...
 
 
 def _parse_json_object(raw_text: str) -> dict[str, Any]:
@@ -36,6 +38,14 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
     if not isinstance(parsed, dict):
         raise AssistantUnavailableError("LLM response must be a JSON object")
     return parsed
+
+
+_DEFAULT_OPENAI_MODELS: tuple[str, ...] = (
+    "gpt-4o-mini",
+    "gpt-4.1-mini",
+    "gpt-4o",
+    "gpt-4.1",
+)
 
 
 class OpenAICompatibleProvider:
@@ -69,6 +79,15 @@ class OpenAICompatibleProvider:
             if model is not None
             else os.environ.get("WORLD_STUDIO_LLM_MODEL", "gpt-4o-mini").strip()
         )
+        raw_models = os.environ.get("WORLD_STUDIO_LLM_MODELS", "").strip()
+        parsed_models = (
+            [m.strip() for m in raw_models.split(",") if m.strip()]
+            if raw_models
+            else list(_DEFAULT_OPENAI_MODELS)
+        )
+        if self._model and self._model not in parsed_models:
+            parsed_models.insert(0, self._model)
+        self._available_models = parsed_models
         self._timeout_s = timeout_s
 
     @property
@@ -86,25 +105,30 @@ class OpenAICompatibleProvider:
                 configured=True,
                 provider="openai_compatible",
                 model=self._model,
+                available_models=list(self._available_models),
                 message=f"Connected to {self._model}",
             )
         return AssistantStatus(
             configured=False,
             provider="openai_compatible",
             model=self._model or None,
+            available_models=list(self._available_models),
             message=(
                 "AI assistant is not configured. Set WORLD_STUDIO_LLM_API_KEY "
                 "(or OPENAI_API_KEY) and optionally WORLD_STUDIO_LLM_BASE_URL / WORLD_STUDIO_LLM_MODEL."
             ),
         )
 
-    def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def complete_json(
+        self, *, system_prompt: str, user_prompt: str, model: str | None = None
+    ) -> dict[str, Any]:
         if not self.is_configured:
             raise AssistantUnavailableError(self.status().message)
 
+        selected_model = (model or "").strip() or self._model
         url = f"{self._base_url}/chat/completions"
         body: dict[str, Any] = {
-            "model": self._model,
+            "model": selected_model,
             "temperature": 0.2,
             "response_format": {"type": "json_object"},
             "messages": [

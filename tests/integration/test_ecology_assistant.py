@@ -82,7 +82,9 @@ class FakeLLMProvider:
             message="Fake provider ready" if self._configured else "Not configured",
         )
 
-    def complete_json(self, *, system_prompt: str, user_prompt: str) -> dict[str, Any]:
+    def complete_json(
+        self, *, system_prompt: str, user_prompt: str, model: str | None = None
+    ) -> dict[str, Any]:
         if not self._configured:
             raise AssistantUnavailableError("Not configured")
         self.last_user_prompt = user_prompt

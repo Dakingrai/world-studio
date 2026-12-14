@@ -242,6 +242,7 @@ export interface AssistantStatus {
   configured: boolean;
   provider: string;
   model: string | null;
+  available_models?: string[];
   message: string;
 }
 
@@ -844,6 +845,7 @@ export const api = {
     worldId: string,
     payload: {
       description: string;
+      model?: string | null;
       spatial_context?: { geometry: PlanarGeometry; label?: string } | null;
       clarification_answers?: ClarificationAnswer[];
       refinement_instruction?: string | null;
