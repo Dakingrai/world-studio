@@ -126,7 +126,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     DEFAULT_VIEWER_CONFIG.defaultPainterlyFilter,
   );
   const [saturation, setSaturation] = useState(DEFAULT_VIEWER_CONFIG.defaultSaturation);
-  const [activePresetId, setActivePresetId] = useState<string>("walking_village");
+  const [activePresetId, setActivePresetId] = useState<string>("village_square");
   const [timeOfDayHours, setTimeOfDayHours] = useState(10.5);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [explainTrace, setExplainTrace] = useState<ExplainTrace | null>(null);
@@ -318,9 +318,10 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
       scene.cameraPresets.length > 0
     ) {
       initializedCameraRef.current = world.world_id;
-      const defaultWalk = scene.cameraPresets[0];
-      setActivePresetId(defaultWalk.id);
-      renderer.applyCameraPreset(defaultWalk, false);
+      const defaultPreset =
+        scene.cameraPresets.find((p) => p.id === "village_square") ?? scene.cameraPresets[0];
+      setActivePresetId(defaultPreset.id);
+      renderer.applyCameraPreset(defaultPreset, false);
     }
     setCameraTick((n) => n + 1);
   }, [
