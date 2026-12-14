@@ -223,6 +223,7 @@ def build_ecology_context(repo: ReadRepository, world_id: str) -> dict[str, Any]
             "supported_3d_pastoral_visuals": [
                 "livestock (cows, goats, horses — placed inside linked pasture or at Point geometry)",
                 "pasture polygons (wooden fence, stone wall, or open meadow with wooden gate)",
+                "bridges (arched wood or stone river bridges — LineString crossing from one bank to the other, material: 'wood' or 'stone')",
                 "shelters/buildings (animal_shed, barn, stable, house, school, granary)",
                 "fixtures (well, water_trough, haystack) and trees/plants/fields/rivers",
             ],

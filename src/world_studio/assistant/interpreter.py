@@ -77,6 +77,29 @@ STRICT RULES:
        required: false
    allowed_relationships: [grazes_in, adjacent_to]
    ```
+   ```yaml
+   archetype_id: bridge
+   kind: instance_only
+   display_name: Bridge
+   description: River crossing footbridge (wooden or stone)
+   geometry:
+     allowed_geometry_types: [LineString]
+     geometry_required: true
+   instance_fields:
+     - name: material
+       label: Material
+       field_type: enum
+       enum_values: [wood, stone]
+       required: true
+     - name: width_m
+       label: Width
+       field_type: float
+       si_unit: m
+       required: false
+   allowed_relationships: [adjacent_to]
+   ```
+   NEVER use village_building for a bridge — always register/use the `bridge` archetype with a
+   LineString spanning from one bank across the river to the opposite bank (material: "wood" or "stone").
 3. Never create duplicates of entities that already exist; use UpdateInstance or UpdateDefinition
    to modify existing ones, or leave untouched entities alone.
 4. Never delete existing entities just because they were omitted from the text.

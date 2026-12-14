@@ -590,7 +590,7 @@ export class ThreeVillageRenderer {
       sceneData.placedAssets.carts.map((c) => `${c.instanceId}:${c.x},${c.y}`).join("|"),
       sceneData.placedAssets.pastures.map((p) => `${p.instanceId}:${p.enclosureStyle}`).join("|"),
       sceneData.placedAssets.fixtures.map((f) => `${f.instanceId}:${f.kind}:${f.x.toFixed(1)},${f.y.toFixed(1)}`).join("|"),
-      sceneData.placedAssets.bridges.map((b) => `${b.instanceId}:${b.widthM}`).join("|"),
+      sceneData.placedAssets.bridges.map((b) => `${b.instanceId}:${b.widthM}:${b.materialKind}`).join("|"),
       sceneData.placedAssets.barriers.map((b) => `${b.instanceId}:${b.kind}`).join("|"),
       sceneData.placedAssets.paths.map((p) => `${p.id}:${p.surface ?? "cobble"}:${p.points.length}`).join("|"),
     ].join("::");
