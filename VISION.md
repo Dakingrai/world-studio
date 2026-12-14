@@ -20,6 +20,32 @@ The primary website should be the world itself, not a dashboard for managing it.
 * Where possible, creative interactions should happen directly within the world, while underlying configuration remains accessible through the Studio.
 * Both interfaces operate on the same authoritative backend and persistent world.
 
+## Natural Language & Authoritative World State
+
+Natural language is the primary authoring interface, backed by structured, validated world data underneath (*natural language by default, structured data underneath, numerical control when necessary*).
+
+* The backend should be able to accept natural-language specifications, accurately reflect and describe the current authoritative world state in natural language, and support incremental updates without regenerating or overwriting existing world identity and history.
+* The Studio should evolve toward being organized primarily around individual villages and settlements (each with its own editable descriptions of geography, environment, vegetation, animals, inhabitants, architecture, technology, and everyday life), while reusable definitions (plant species, animal species, materials, architectural designs, and visual assets) live in a shared world catalog.
+* Ecological compositions (pastures, woodlands, riverbank vegetation) should gradually be authored as combinations of existing species rather than manually placing every organism.
+
+### The World and Its Many Perspectives
+
+The world should be richly and accurately described in natural language, alongside its structured physical and simulation state.
+
+Every inhabitant should possess an individual, persistent representation of the world shaped by their background, personality, experiences, observations, conversations and reasoning.
+
+An inhabitant's understanding of the world may be incomplete, uncertain, outdated or incorrect. Different inhabitants may hold conflicting beliefs about the same objective reality.
+
+Knowledge should not automatically be shared between inhabitants or acquired from the authoritative world database. It should emerge through experience, exploration, observation, communication and inference.
+
+Inhabitants should be able to discover new information, preserve their experiences in text, revise existing beliefs, develop misconceptions and transmit knowledge to others.
+
+The world engine establishes what is physically real. Each inhabitant develops their own understanding of that reality.
+
+Natural language is therefore not only an authoring interface but also a primary medium through which knowledge, memory, culture and history accumulate within the world.
+
+Introduce these capabilities incrementally, beginning with simple persistent text-based knowledge and memory records rather than a comprehensive cognitive or knowledge-management framework.
+
 ## 1. Vision
 
 **World Studio** is a personal, local-first, extensible worldbuilding platform designed to be progressively developed and used over a 10–15 year horizon.
