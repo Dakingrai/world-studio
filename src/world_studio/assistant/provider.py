@@ -41,10 +41,10 @@ def _parse_json_object(raw_text: str) -> dict[str, Any]:
 
 
 _DEFAULT_OPENAI_MODELS: tuple[str, ...] = (
-    "gpt-4o-mini",
+    "gpt-6.3-astra",
+    "gpt-6.2-sol",
     "gpt-4.1-mini",
-    "gpt-4o",
-    "gpt-4.1",
+    "gpt-4o-mini",
 )
 
 
@@ -77,7 +77,7 @@ class OpenAICompatibleProvider:
         self._model = (
             model
             if model is not None
-            else os.environ.get("WORLD_STUDIO_LLM_MODEL", "gpt-4o-mini").strip()
+            else os.environ.get("WORLD_STUDIO_LLM_MODEL", "gpt-6.3-astra").strip()
         )
         raw_models = os.environ.get("WORLD_STUDIO_LLM_MODELS", "").strip()
         parsed_models = (
@@ -129,13 +129,14 @@ class OpenAICompatibleProvider:
         url = f"{self._base_url}/chat/completions"
         body: dict[str, Any] = {
             "model": selected_model,
-            "temperature": 0.2,
             "response_format": {"type": "json_object"},
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
             ],
         }
+        if not selected_model.startswith(("gpt-6", "gpt-5", "o1", "o3", "o4")):
+            body["temperature"] = 0.2
         headers = {"Content-Type": "application/json", "Accept": "application/json"}
         if self._api_key:
             headers["Authorization"] = f"Bearer {self._api_key}"
