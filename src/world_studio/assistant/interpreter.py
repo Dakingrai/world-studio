@@ -6,6 +6,7 @@ import json
 import re
 from typing import Any
 
+import yaml
 from pydantic import ValidationError as PydanticValidationError
 
 from world_studio.assistant.context_builder import build_ecology_context
@@ -41,9 +42,41 @@ STRICT RULES:
    ONLY if a requested Ecology concept (such as livestock, pastures, or pastoral fixtures like
    water troughs/haystacks) has NO suitable registered archetype in registered_archetypes, emit a
    "RegisterArchetype" change BEFORE creating definitions or instances that use it.
-   For 3D visual compatibility when registering pastoral archetypes:
-   - Livestock: kind "entity_pair", geometry Point (required), definition_fields with species (enum: [cow, goat, horse], required: true), allowed_relationships: [grazes_in, kept_at].
-   - Pasture: kind "instance_only", geometry Polygon (required), instance_fields with enclosure_style (enum: [wooden_fence, stone_wall, open]), allowed_relationships: [grazes_in, adjacent_to].
+   For 3D visual compatibility when registering pastoral archetypes, use this EXACT YAML schema
+   (do NOT include archetype_version; always nest geometry; every field MUST have name, label, and field_type):
+   ```yaml
+   archetype_id: livestock
+   kind: entity_pair
+   display_name: Livestock
+   description: Domesticated grazing animal
+   geometry:
+     allowed_geometry_types: [Point]
+     geometry_required: true
+   definition_fields:
+     - name: species
+       label: Species
+       field_type: enum
+       enum_values: [cow, goat, horse]
+       required: true
+   instance_fields: []
+   allowed_relationships: [grazes_in, kept_at]
+   ```
+   ```yaml
+   archetype_id: pasture
+   kind: instance_only
+   display_name: Pasture
+   description: Enclosed grazing area
+   geometry:
+     allowed_geometry_types: [Polygon]
+     geometry_required: true
+   instance_fields:
+     - name: enclosure_style
+       label: Enclosure Style
+       field_type: enum
+       enum_values: [wooden_fence, stone_wall, open]
+       required: false
+   allowed_relationships: [grazes_in, adjacent_to]
+   ```
 3. Never create duplicates of entities that already exist; use UpdateInstance or UpdateDefinition
    to modify existing ones, or leave untouched entities alone.
 4. Never delete existing entities just because they were omitted from the text.
@@ -130,6 +163,49 @@ def _extract_preview_geometry(payload: dict[str, Any]) -> PlanarGeometry | None:
         return None
 
 
+def _normalize_archetype_yaml(raw_yaml: str) -> str:
+    """Normalize common LLM YAML key aliases into strict ArchetypeSpec format before validation."""
+    try:
+        parsed = yaml.safe_load(raw_yaml)
+    except yaml.YAMLError:
+        return raw_yaml
+    if not isinstance(parsed, dict):
+        return raw_yaml
+
+    doc = dict(parsed)
+    doc.pop("archetype_version", None)
+
+    if "geometry" not in doc and (
+        "allowed_geometry_types" in doc or "geometry_required" in doc
+    ):
+        doc["geometry"] = {
+            "allowed_geometry_types": doc.pop("allowed_geometry_types", []),
+            "geometry_required": bool(doc.pop("geometry_required", False)),
+        }
+    else:
+        doc.pop("allowed_geometry_types", None)
+        doc.pop("geometry_required", None)
+
+    for list_key in ("definition_fields", "instance_fields"):
+        raw_fields = doc.get(list_key)
+        if not isinstance(raw_fields, list):
+            continue
+        fixed_fields: list[Any] = []
+        for item in raw_fields:
+            if not isinstance(item, dict):
+                fixed_fields.append(item)
+                continue
+            f = dict(item)
+            if "field_type" not in f and "type" in f:
+                f["field_type"] = f.pop("type")
+            if "label" not in f and isinstance(f.get("name"), str) and f["name"].strip():
+                f["label"] = f["name"].replace("_", " ").strip().title()
+            fixed_fields.append(f)
+        doc[list_key] = fixed_fields
+
+    return yaml.safe_dump(doc, sort_keys=False)
+
+
 def _latest_archetypes(repo: ReadRepository, world_id: str) -> dict[str, RegisteredArchetype]:
     latest: dict[str, RegisteredArchetype] = {}
     for arch in repo.list_archetypes(world_id):
@@ -154,7 +230,7 @@ def validate_ecology_changes(
     for idx, ch in enumerate(changes):
         p = ch.payload
         if ch.command_type == "RegisterArchetype":
-            yaml_content = str(p.get("yaml_content") or "").strip()
+            yaml_content = _normalize_archetype_yaml(str(p.get("yaml_content") or "").strip())
             if not yaml_content:
                 issues.append(
                     ValidationIssue(step_index=idx, message="RegisterArchetype requires yaml_content")
@@ -439,11 +515,18 @@ class EcologyInterpreter:
                 )
                 continue
             try:
+                raw_payload = dict(item.get("payload") or {})
+                if item["command_type"] == "RegisterArchetype" and isinstance(
+                    raw_payload.get("yaml_content"), str
+                ):
+                    raw_payload["yaml_content"] = _normalize_archetype_yaml(
+                        raw_payload["yaml_content"]
+                    )
                 base_change = ProposedChange(
                     ref=item.get("ref") or None,
                     summary=str(item.get("summary") or item.get("command_type") or "Proposed change"),
                     command_type=item["command_type"],
-                    payload=dict(item.get("payload") or {}),
+                    payload=raw_payload,
                 )
             except (KeyError, PydanticValidationError, TypeError) as exc:
                 parse_issues.append(
