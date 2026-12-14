@@ -430,3 +430,30 @@ class BranchWorldFromSnapshotCommand(BaseCommand):
     new_world_name: str = Field(min_length=1)
     description: str = ""
     prng_seed: int | None = None
+
+
+# ============================================================================
+# ATOMIC BATCH COMMAND (Single-Click Undo for Multi-Entity Author Proposals)
+# ============================================================================
+class BatchStepInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ref: str | None = None
+    command_type: Literal[
+        "CreateDefinition",
+        "UpdateDefinition",
+        "CreateInstance",
+        "UpdateInstance",
+        "CreateRelationship",
+        "UpsertNote",
+    ]
+    payload: dict[str, Any] = Field(default_factory=dict)
+
+
+class ExecuteCommandBatchCommand(BaseCommand):
+    """Execute a validated sequence of author commands atomically with single-step undo/redo."""
+
+    command_type: str = "ExecuteCommandBatch"
+    world_id: str
+    label: str = ""
+    steps: list[BatchStepInput] = Field(min_length=1)

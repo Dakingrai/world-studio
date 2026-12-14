@@ -1,0 +1,105 @@
+"""Pydantic v2 request and proposal models for the Ecology AI authoring assistant."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from world_studio.core.types import PlanarGeometry
+
+AllowedProposalCommandType = Literal[
+    "CreateDefinition",
+    "UpdateDefinition",
+    "CreateInstance",
+    "UpdateInstance",
+    "CreateRelationship",
+]
+
+PreviewVisualKind = Literal["pasture", "livestock", "shelter", "plant", "water", "other"]
+
+
+class AssistantStatus(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    configured: bool
+    provider: str
+    model: str | None = None
+    message: str = ""
+
+
+class SpatialContextInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    geometry: PlanarGeometry
+    label: str | None = None
+
+
+class ClarificationAnswer(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    question_id: str
+    question: str
+    answer: str = ""
+
+
+class InterpretEcologyRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    description: str = Field(min_length=1)
+    spatial_context: SpatialContextInput | None = None
+    clarification_answers: list[ClarificationAnswer] = Field(default_factory=list)
+    refinement_instruction: str | None = None
+    previous_proposal_summary: str | None = None
+
+
+class ClarificationQuestion(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    id: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+    why_it_matters: str = ""
+    suggested_default: str = ""
+
+
+class ProposedChange(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    ref: str | None = None
+    summary: str = Field(min_length=1)
+    command_type: AllowedProposalCommandType
+    payload: dict[str, Any] = Field(default_factory=dict)
+    spatial_preview: PlanarGeometry | None = None
+    preview_label: str | None = None
+    preview_kind: PreviewVisualKind = "other"
+
+
+class ValidationIssue(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    step_index: int | None = None
+    message: str
+
+
+class EcologyProposal(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    world_id: str
+    base_event_seq: int
+    summary: str
+    changes: list[ProposedChange] = Field(default_factory=list)
+    assumptions: list[str] = Field(default_factory=list)
+    questions: list[ClarificationQuestion] = Field(default_factory=list)
+    limitations: list[str] = Field(default_factory=list)
+    validation_issues: list[ValidationIssue] = Field(default_factory=list)
+
+
+class ApplyEcologyProposalRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    description: str | None = None
+    description_note_id: str | None = None
+    label: str = "Apply Ecology interpretation"
+    summary: str = ""
+    assumptions: list[str] = Field(default_factory=list)
+    changes: list[ProposedChange] = Field(min_length=1)

@@ -14,9 +14,18 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 
+from world_studio.assistant import (
+    ApplyEcologyProposalRequest,
+    EcologyInterpreter,
+    InterpretEcologyRequest,
+    LLMProvider,
+    OpenAICompatibleProvider,
+    validate_ecology_changes,
+)
 from world_studio.core.commands.bus import CommandBus
 from world_studio.core.commands.models import (
     ActivateChunksCommand,
+    BatchStepInput,
     BranchWorldFromSnapshotCommand,
     ConfigureClockCommand,
     CreateDefinitionCommand,
@@ -28,6 +37,7 @@ from world_studio.core.commands.models import (
     DeleteInstanceCommand,
     DeleteNoteCommand,
     DeleteRelationshipCommand,
+    ExecuteCommandBatchCommand,
     MigrateInstanceDefinitionCommand,
     PinInstancePropertyCommand,
     RasterChunkInput,
@@ -46,6 +56,7 @@ from world_studio.core.commands.models import (
     UpsertSingletonInstanceCommand,
 )
 from world_studio.core.errors import (
+    AssistantUnavailableError,
     ConflictError,
     NotFoundError,
     ValidationError,
@@ -296,6 +307,7 @@ def create_app(
     db_path: Path | str | None = None,
     *,
     cors_origins: list[str] | None = None,
+    llm_provider: LLMProvider | None = None,
 ) -> FastAPI:
     """Create the World Studio FastAPI application backed by an empty-initialized SQLite store."""
     resolved_origins = _resolve_cors_origins(cors_origins)
@@ -308,6 +320,7 @@ def create_app(
     repo = ReadRepository(db)
     registry = build_default_rule_registry()
     runner = SimulationRunner(bus=bus, repo=repo, registry=registry)
+    interpreter = EcologyInterpreter(llm_provider or OpenAICompatibleProvider())
 
     app = FastAPI(title="World Studio API", version="0.1.0")
     app.add_middleware(
@@ -325,6 +338,8 @@ def create_app(
             status = 409
         elif isinstance(exc, ValidationError):
             status = 422
+        elif isinstance(exc, AssistantUnavailableError):
+            status = 503
         else:
             status = 400
         return JSONResponse(
@@ -1105,6 +1120,80 @@ def create_app(
             )
         )
         return repo.get_world(res.world_id).model_dump(mode="json")
+
+    # --- AI Authoring Assistant (Ecology Vertical Slice) ---
+    @app.get("/api/assistant/status")
+    def get_assistant_status() -> dict[str, Any]:
+        return interpreter.provider.status().model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/assistant/interpret")
+    def interpret_ecology(world_id: str, body: InterpretEcologyRequest) -> dict[str, Any]:
+        proposal = interpreter.interpret(repo, world_id, body)
+        return proposal.model_dump(mode="json")
+
+    @app.post("/api/worlds/{world_id}/assistant/apply")
+    def apply_ecology_proposal(
+        world_id: str, body: ApplyEcologyProposalRequest
+    ) -> dict[str, Any]:
+        # Revalidate the entire proposal against the latest authoritative world state
+        issues = validate_ecology_changes(repo, world_id, body.changes)
+        if issues:
+            joined = "; ".join(
+                f"Step {i.step_index + 1}: {i.message}" if i.step_index is not None else i.message
+                for i in issues
+            )
+            raise ValidationError(
+                f"Proposal failed revalidation against current world state: {joined}"
+            )
+
+        steps: list[BatchStepInput] = [
+            BatchStepInput(
+                ref=ch.ref,
+                command_type=ch.command_type,
+                payload=dict(ch.payload),
+            )
+            for ch in body.changes
+        ]
+
+        # Persist the updated Ecology description note atomically if provided
+        if body.description is not None and body.description.strip():
+            steps.append(
+                BatchStepInput(
+                    command_type="UpsertNote",
+                    payload={
+                        "note_id": body.description_note_id,
+                        "title": "Ecology Description",
+                        "body_md": body.description,
+                        "tags": ["domain:ecology", "world-description"],
+                        "attachments": [{"target_kind": "world", "target_id": world_id}],
+                    },
+                )
+            )
+
+        # Record AI assumptions and provenance using existing Notes mechanism
+        if body.assumptions:
+            assumption_lines = "\n".join(f"- {a}" for a in body.assumptions)
+            summary_block = f"{body.summary}\n\n" if body.summary.strip() else ""
+            steps.append(
+                BatchStepInput(
+                    command_type="UpsertNote",
+                    payload={
+                        "title": f"Ecology Assumptions — {body.label}",
+                        "body_md": f"{summary_block}### AI Assumptions\n{assumption_lines}",
+                        "tags": ["domain:ecology", "ai-assumptions"],
+                        "attachments": [{"target_kind": "world", "target_id": world_id}],
+                    },
+                )
+            )
+
+        res = bus.execute(
+            ExecuteCommandBatchCommand(
+                world_id=world_id,
+                label=body.label or "Apply Ecology interpretation",
+                steps=steps,
+            )
+        )
+        return res.model_dump(mode="json")
 
     dist_dir = Path(__file__).resolve().parents[3] / "studio-web" / "dist"
     if dist_dir.is_dir():

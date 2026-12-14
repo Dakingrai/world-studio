@@ -142,6 +142,14 @@ ALLOWED_INTERNAL_PREFIXES: dict[str, tuple[str, ...]] = {
         "world_studio.persistence.queries",
         "world_studio.simulation",
     ),
+    "world_studio.assistant": (
+        "world_studio.core.types",
+        "world_studio.core.errors",
+        "world_studio.schemas_entities",
+        "world_studio.spatial",
+        "world_studio.persistence.queries",
+        "world_studio.assistant",
+    ),
     "world_studio.api": (
         "world_studio.core.types",
         "world_studio.core.errors",
@@ -155,6 +163,7 @@ ALLOWED_INTERNAL_PREFIXES: dict[str, tuple[str, ...]] = {
         "world_studio.persistence.canonical_hash",
         "world_studio.persistence.export_import",
         "world_studio.simulation",
+        "world_studio.assistant",
         "world_studio.api",
     ),
 }

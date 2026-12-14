@@ -70,6 +70,12 @@ class CommandBus:
         if applier is not None:
             self._appliers[command_type] = applier
 
+    def get_handler(self, command_type: str) -> CommandHandlerFn:
+        handler = self._handlers.get(command_type)
+        if handler is None:
+            raise ValidationError(f"Unregistered command_type '{command_type}'")
+        return handler
+
     def get_applier(self, command_type: str) -> PayloadApplierFn:
         applier = self._appliers.get(command_type)
         if applier is None:
@@ -179,6 +185,7 @@ class CommandBus:
 
     def _register_builtin_handlers(self) -> None:
         from world_studio.core.commands.handlers.archetypes import register_archetype_handlers
+        from world_studio.core.commands.handlers.batch import register_batch_handlers
         from world_studio.core.commands.handlers.entities import register_entity_handlers
         from world_studio.core.commands.handlers.history import register_history_handlers
         from world_studio.core.commands.handlers.notes import register_note_handlers
@@ -193,6 +200,7 @@ class CommandBus:
         register_spatial_handlers(self)
         register_simulation_handlers(self)
         register_history_handlers(self)
+        register_batch_handlers(self)
 
     def import_canonical_bundle(self, bundle: dict[str, Any]) -> str:
         """Atomically import a hash-verified canonical world bundle through the Command Layer."""

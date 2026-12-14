@@ -1,5 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import type { ConsistencyWarning, InstanceRecord, RasterLayerRecord } from "../api";
+import type {
+  ConsistencyWarning,
+  InstanceRecord,
+  PlanarGeometry,
+  PreviewVisualKind,
+  RasterLayerRecord,
+} from "../api";
 import {
   type CameraState,
   chunkKey,
@@ -33,6 +39,12 @@ export interface LayerRenderState {
   chunks: Map<string, RasterTileBuffer>;
 }
 
+export interface MapPreviewOverlay {
+  label: string;
+  geometry: PlanarGeometry;
+  kind?: PreviewVisualKind;
+}
+
 interface PlanarMapCanvasProps {
   chunkSizeM: number;
   activeChunks: Set<string>;
@@ -40,6 +52,7 @@ interface PlanarMapCanvasProps {
   activeLayerId: string | null;
   instances: InstanceRecord[];
   warnings?: ConsistencyWarning[];
+  previewOverlays?: MapPreviewOverlay[];
   vectorsVisible?: boolean;
   vectorsOpacity?: number;
   tool: MapTool;
@@ -156,6 +169,7 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
   activeLayerId,
   instances,
   warnings = [],
+  previewOverlays = [],
   vectorsVisible = true,
   vectorsOpacity = 1.0,
   tool,
@@ -505,6 +519,70 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
       ctx.restore();
     }
 
+    // 7b. Proposed AI spatial preview overlays (dashed ghost markers/polygons)
+    if (previewOverlays.length > 0) {
+      for (const ov of previewOverlays) {
+        const g = ov.geometry;
+        const color =
+          ov.kind === "pasture"
+            ? "#22c55e"
+            : ov.kind === "livestock"
+              ? "#f59e0b"
+              : ov.kind === "shelter"
+                ? "#a855f7"
+                : ov.kind === "water"
+                  ? "#38bdf8"
+                  : "#f97316";
+        ctx.save();
+        ctx.strokeStyle = color;
+        ctx.fillStyle = `${color}33`;
+        ctx.lineWidth = 2.4;
+        ctx.setLineDash([6, 4]);
+        if (g.geometry_type === "Polygon") {
+          const rings = g.coordinates as Array<Array<[number, number]>>;
+          if (rings.length > 0 && rings[0].length >= 4) {
+            ctx.beginPath();
+            rings[0].forEach(([px, py], i) => {
+              const [sx, sy] = worldToScreen(px, py, camera, w, h);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.closePath();
+            ctx.fill();
+            ctx.stroke();
+            const [lx, ly] = worldToScreen(rings[0][0][0], rings[0][0][1], camera, w, h);
+            ctx.setLineDash([]);
+            ctx.fillStyle = "#ffffff";
+            ctx.font = "600 11px Inter, sans-serif";
+            ctx.fillText(`+ ${ov.label}`, lx + 6, ly - 6);
+          }
+        } else if (g.geometry_type === "LineString") {
+          const pts = g.coordinates as Array<[number, number]>;
+          if (pts.length >= 2) {
+            ctx.beginPath();
+            pts.forEach(([px, py], i) => {
+              const [sx, sy] = worldToScreen(px, py, camera, w, h);
+              if (i === 0) ctx.moveTo(sx, sy);
+              else ctx.lineTo(sx, sy);
+            });
+            ctx.stroke();
+          }
+        } else if (g.geometry_type === "Point") {
+          const [px, py] = g.coordinates as [number, number];
+          const [sx, sy] = worldToScreen(px, py, camera, w, h);
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.arc(sx, sy, 7.5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+          ctx.fillStyle = "#ffffff";
+          ctx.font = "600 11px Inter, sans-serif";
+          ctx.fillText(`+ ${ov.label}`, sx + 11, sy + 4);
+        }
+        ctx.restore();
+      }
+    }
+
     // 8. Tool hover cursor (chunk highlight or metric brush radius)
     if (tool === "activate_chunk" && !spacePressed) {
       const [hcx, hcy] = worldToChunk(cursorWorld[0], cursorWorld[1], chunkSizeM);
@@ -550,6 +628,7 @@ export const PlanarMapCanvas: React.FC<PlanarMapCanvasProps> = ({
     activeChunks,
     layers,
     instances,
+    previewOverlays,
     tool,
     brushRadiusM,
     draftVertices,

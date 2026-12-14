@@ -24,7 +24,9 @@ import {
 } from "./map/PlanarMapCanvas";
 import { chunkKey } from "./map/coords";
 import { base64ToBytes, decodeWsr1 } from "./map/wsr1";
+import { AdministrationWorkspace } from "./workspaces/AdministrationWorkspace";
 import { CatalogWorkspace } from "./workspaces/CatalogWorkspace";
+import { EcologyWorkspace } from "./workspaces/EcologyWorkspace";
 import { EntitiesWorkspace } from "./workspaces/EntitiesWorkspace";
 import { EnvironmentOverview } from "./workspaces/EnvironmentOverview";
 import { HistoryWorkspace } from "./workspaces/HistoryWorkspace";
@@ -44,7 +46,8 @@ export type StudioSection =
   | "cognition"
   | "history"
   | "rules"
-  | "notes";
+  | "notes"
+  | "administration";
 
 export type StudioTab =
   | "world"
@@ -779,9 +782,15 @@ export const App: React.FC = () => {
           >
             Redo ({undoState?.redo_stack.length ?? 0})
           </button>
-          <span className="studio-admin-label" data-testid="event-seq-badge" title={`Events: ${undoState?.last_event_seq ?? 0}`}>
+          <button
+            type="button"
+            className={`studio-btn ${studioSection === "administration" ? "primary" : ""}`}
+            data-testid="studio-nav-administration"
+            title={`Schemas & Platform Configuration (Events: ${undoState?.last_event_seq ?? 0})`}
+            onClick={() => setStudioSection("administration")}
+          >
             Administration
-          </span>
+          </button>
           <button
             type="button"
             className="studio-enter-world-btn"
@@ -1908,8 +1917,36 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* ECOLOGY & TECHNOLOGY (Catalog / Archetypes / Definitions) */}
-      {(studioSection === "ecology" || studioSection === "technology") && activeWorldId && (
+      {/* ECOLOGY (Text-First, AI-Assisted Vertical Slice with Level 3 Technical Details) */}
+      {studioSection === "ecology" && activeWorldId && activeWorld && (
+        <EcologyWorkspace
+          world={activeWorld}
+          activeChunks={activeChunks}
+          layers={layers}
+          archetypes={archetypes}
+          definitions={definitions}
+          singletons={singletons}
+          instances={instances}
+          relationships={relationships}
+          notes={notes}
+          warnings={warnings}
+          initialSelectedDefId={focusedDefinitionId}
+          onRefresh={refreshActive}
+          onEnterWorld3D={() => setAppSurface("world")}
+          onJumpToMap={(xM, yM) => {
+            setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+            setStudioSection("geography");
+            void handleInspectPoint(xM, yM);
+          }}
+          onJumpToNotes={(targetKind, targetId) => {
+            setNotesFilterTarget({ targetKind, targetId });
+            setStudioSection("notes");
+          }}
+        />
+      )}
+
+      {/* TECHNOLOGY (Catalog / Archetypes / Definitions) */}
+      {studioSection === "technology" && activeWorldId && (
         <CatalogWorkspace
           worldId={activeWorldId}
           archetypes={archetypes}
@@ -1917,6 +1954,22 @@ export const App: React.FC = () => {
           singletons={singletons}
           notes={notes}
           initialSelectedDefId={focusedDefinitionId}
+          onRefresh={refreshActive}
+          onJumpToNotes={(targetKind, targetId) => {
+            setNotesFilterTarget({ targetKind, targetId });
+            setStudioSection("notes");
+          }}
+        />
+      )}
+
+      {/* ADMINISTRATION (Schemas, Archetypes & Platform Configuration) */}
+      {studioSection === "administration" && activeWorldId && (
+        <AdministrationWorkspace
+          worldId={activeWorldId}
+          archetypes={archetypes}
+          definitions={definitions}
+          singletons={singletons}
+          notes={notes}
           onRefresh={refreshActive}
           onJumpToNotes={(targetKind, targetId) => {
             setNotesFilterTarget({ targetKind, targetId });

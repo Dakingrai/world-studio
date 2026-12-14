@@ -230,6 +230,59 @@ export interface EventRecord {
   event_sha256: string;
 }
 
+export interface AssistantStatus {
+  configured: boolean;
+  provider: string;
+  model: string | null;
+  message: string;
+}
+
+export interface ClarificationQuestion {
+  id: string;
+  question: string;
+  why_it_matters: string;
+  suggested_default: string;
+}
+
+export interface ClarificationAnswer {
+  question_id: string;
+  question: string;
+  answer: string;
+}
+
+export type PreviewVisualKind = "pasture" | "livestock" | "shelter" | "plant" | "water" | "other";
+
+export interface ProposedChange {
+  ref: string | null;
+  summary: string;
+  command_type:
+    | "CreateDefinition"
+    | "UpdateDefinition"
+    | "CreateInstance"
+    | "UpdateInstance"
+    | "CreateRelationship";
+  payload: Record<string, unknown>;
+  spatial_preview: PlanarGeometry | null;
+  preview_label: string | null;
+  preview_kind: PreviewVisualKind;
+}
+
+export interface ValidationIssue {
+  step_index: number | null;
+  message: string;
+}
+
+export interface EcologyProposal {
+  world_id: string;
+  base_event_seq: number;
+  summary: string;
+  changes: ProposedChange[];
+  assumptions: string[];
+  questions: ClarificationQuestion[];
+  limitations: string[];
+  validation_issues: ValidationIssue[];
+}
+
 export interface SnapshotSummary {
   snapshot_id: string;
   label: string;
@@ -776,4 +829,38 @@ export const api = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+
+  getAssistantStatus: () => requestJson<AssistantStatus>("/api/assistant/status"),
+  interpretEcology: (
+    worldId: string,
+    payload: {
+      description: string;
+      spatial_context?: { geometry: PlanarGeometry; label?: string } | null;
+      clarification_answers?: ClarificationAnswer[];
+      refinement_instruction?: string | null;
+      previous_proposal_summary?: string | null;
+    },
+  ) =>
+    requestJson<EcologyProposal>(`/api/worlds/${worldId}/assistant/interpret`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  applyEcologyProposal: (
+    worldId: string,
+    payload: {
+      description?: string | null;
+      description_note_id?: string | null;
+      label?: string;
+      summary?: string;
+      assumptions?: string[];
+      changes: ProposedChange[];
+    },
+  ) =>
+    requestJson<{ event_seq: number; data: Record<string, unknown> }>(
+      `/api/worlds/${worldId}/assistant/apply`,
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      },
+    ),
 };

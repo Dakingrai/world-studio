@@ -57,3 +57,7 @@ class CanonicalHashMismatchError(WorldStudioError):
 
 class InvalidRasterValueError(ValidationError):
     """Raised when a valid raster cell contains NaN or Infinity."""
+
+
+class AssistantUnavailableError(WorldStudioError):
+    """Raised when the AI assistant is unconfigured or the upstream LLM request fails."""
