@@ -3,6 +3,12 @@
   "name": "world-studio",
   "main": "src/index.ts",
   "compatibility_date": "2026-12-14",
+  "routes": [
+    {
+      "pattern": "world-studio.lifeofideas.com",
+      "custom_domain": true
+    }
+  ],
   "observability": {
     "enabled": true,
     "traces": {
