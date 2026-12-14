@@ -444,6 +444,7 @@ class BatchStepInput(BaseModel):
         "UpdateDefinition",
         "CreateInstance",
         "UpdateInstance",
+        "UpsertSingletonInstance",
         "CreateRelationship",
         "UpsertNote",
         "ActivateChunks",

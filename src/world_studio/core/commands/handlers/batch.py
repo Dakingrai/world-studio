@@ -18,6 +18,7 @@ from world_studio.core.commands.models import (
     UpdateDefinitionCommand,
     UpdateInstanceCommand,
     UpsertNoteCommand,
+    UpsertSingletonInstanceCommand,
 )
 from world_studio.core.errors import ValidationError
 
@@ -26,6 +27,7 @@ _STEP_COMMAND_MODELS: dict[str, type[BaseCommand]] = {
     "UpdateDefinition": UpdateDefinitionCommand,
     "CreateInstance": CreateInstanceCommand,
     "UpdateInstance": UpdateInstanceCommand,
+    "UpsertSingletonInstance": UpsertSingletonInstanceCommand,
     "CreateRelationship": CreateRelationshipCommand,
     "UpsertNote": UpsertNoteCommand,
     "ActivateChunks": ActivateChunksCommand,

@@ -172,7 +172,17 @@ def build_ecology_context(
             "instance_fields": _summarize_fields(a.spec.instance_fields),
         }
         for a in sorted(latest_archs.values(), key=lambda x: x.archetype_id)
-        if a.spec.kind.value != "singleton"
+    ]
+
+    singletons = repo.list_instances(world_id, only_singletons=True, include_deleted=False)
+    singletons_summary = [
+        {
+            "instance_id": s.instance_id,
+            "archetype_id": s.archetype_id,
+            "name": s.name,
+            "properties": _plain_properties(s.properties),
+        }
+        for s in singletons
     ]
 
     definitions = repo.list_definitions(world_id, include_archived=False, include_retracted=False)
@@ -213,12 +223,22 @@ def build_ecology_context(
         for r in relationships
     ]
 
-    domain_tag = f"domain:{domain}"
-    domain_notes = [
-        {"note_id": n.note_id, "title": n.title, "tags": n.tags, "body_md": n.body_md[:800]}
-        for n in repo.list_notes(world_id, include_deleted=False)
-        if domain_tag in n.tags or domain in n.tags
-    ]
+    all_notes = repo.list_notes(world_id, include_deleted=False)
+    if domain == "world":
+        domain_notes = [
+            {"note_id": n.note_id, "title": n.title, "tags": n.tags, "body_md": n.body_md[:800]}
+            for n in all_notes
+            if "kind:canonical-summary" in n.tags
+            or "kind:author-note" in n.tags
+            or "world-description" in n.tags
+        ][:12]
+    else:
+        domain_tag = f"domain:{domain}"
+        domain_notes = [
+            {"note_id": n.note_id, "title": n.title, "tags": n.tags, "body_md": n.body_md[:800]}
+            for n in all_notes
+            if domain_tag in n.tags or domain in n.tags
+        ]
 
     return {
         "world": {
@@ -255,6 +275,7 @@ def build_ecology_context(
             ],
         },
         "registered_archetypes": archetypes_summary,
+        "singleton_fundamentals": singletons_summary,
         "existing_definitions": defs_summary,
         "existing_instances": insts_summary,
         "existing_relationships": rels_summary,

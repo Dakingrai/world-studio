@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 from typing import Any
@@ -11,6 +12,7 @@ from pydantic import ValidationError as PydanticValidationError
 
 from world_studio.assistant.context_builder import build_ecology_context
 from world_studio.assistant.models import (
+    CanonicalSummaryUpdate,
     ClarificationQuestion,
     EcologyProposal,
     InterpretEcologyRequest,
@@ -32,10 +34,11 @@ from world_studio.schemas_entities.validator import (
 
 _REF_PREFIX = "$ref:"
 
-_SYSTEM_PROMPT = """You are the Ecology worldbuilding assistant for World Studio.
-Your job is to translate a worldbuilder's natural-language description into a concise, minimal,
-validated change proposal using ONLY the world's registered archetypes, existing definitions,
-existing instances, and supported commands.
+_SYSTEM_PROMPT = """You are the Shape World assistant for World Studio.
+Your job is to translate a worldbuilder's natural-language instructions into a concise, minimal,
+validated change proposal across any affected category (Geography, Environment, Ecology,
+Settlements, Inhabitants, Technology) using ONLY registered archetypes (or newly proposed
+archetypes when genuinely needed), existing definitions, existing instances, and supported commands.
 
 STRICT RULES:
 1. Return ONLY a valid JSON object matching the exact response schema below.
@@ -110,6 +113,7 @@ STRICT RULES:
    - "UpdateDefinition": payload has {definition_id, name?, properties}
    - "CreateInstance": payload has {archetype_id?, definition_id?, name, properties, geometry?}
    - "UpdateInstance": payload has {instance_id, name?, properties?, geometry?}
+   - "UpsertSingletonInstance": payload has {archetype_id, name?, properties} (for climate/calendar/world fundamentals)
    - "CreateRelationship": payload has {rel_type, source_kind, source_id, target_kind, target_id, properties?}
    To link a newly created definition or instance inside the same proposal, assign a short string
    "ref" on the earlier change (e.g. "cattle_pasture") and reference it in later changes as "$ref:cattle_pasture".
@@ -132,12 +136,19 @@ STRICT RULES:
 RESPONSE JSON SCHEMA:
 {
   "summary": "Short plain-language summary of proposed changes",
+  "affected_sections": ["geography", "ecology", "settlements"],
   "changes": [
     {
       "ref": "optional_temp_ref_id_or_null",
       "summary": "Human-readable one-line description of this change",
-      "command_type": "RegisterArchetype | CreateDefinition | UpdateDefinition | CreateInstance | UpdateInstance | CreateRelationship",
+      "command_type": "RegisterArchetype | ActivateChunks | PaintTerrainRegion | CreateDefinition | UpdateDefinition | CreateInstance | UpdateInstance | UpsertSingletonInstance | CreateRelationship",
       "payload": { ... }
+    }
+  ],
+  "canonical_updates": [
+    {
+      "section": "geography | environment | ecology | inhabitants | settlements | technology",
+      "summary_md": "Concise, accurate, objective 2-4 sentence description of what now exists in this section after applying these changes. Never invent unapproved facts or claim unsupported simulation mechanics."
     }
   ],
   "assumptions": ["Plain-language assumption 1", "..."],
@@ -544,6 +555,37 @@ def validate_ecology_changes(
             except (NotFoundError, ValidationError, PydanticValidationError) as exc:
                 issues.append(ValidationIssue(step_index=idx, message=str(exc)))
 
+        elif ch.command_type == "UpsertSingletonInstance":
+            arch_id = str(p.get("archetype_id") or "")
+            s_arch = latest_archs.get(arch_id)
+            if s_arch is None:
+                issues.append(
+                    ValidationIssue(
+                        step_index=idx,
+                        message=f"Unknown singleton archetype '{arch_id}' for '{ch.summary}'",
+                    )
+                )
+                continue
+            if s_arch.spec.kind != ArchetypeKind.SINGLETON:
+                issues.append(
+                    ValidationIssue(
+                        step_index=idx,
+                        message=f"Archetype '{arch_id}' is not a singleton archetype",
+                    )
+                )
+                continue
+            try:
+                existing_sings = repo.list_instances(world_id, only_singletons=True)
+                existing_sing = next((s for s in existing_sings if s.archetype_id == arch_id), None)
+                validate_property_map(
+                    s_arch.spec.instance_fields,
+                    dict(p.get("properties") or {}),
+                    existing=existing_sing.properties if existing_sing else None,
+                    enforce_required=False,
+                )
+            except ValidationError as exc:
+                issues.append(ValidationIssue(step_index=idx, message=str(exc)))
+
         elif ch.command_type == "CreateRelationship":
             rel_type = str(p.get("rel_type") or "").strip()
             if not rel_type:
@@ -625,11 +667,7 @@ class EcologyInterpreter:
         if req.previous_proposal_summary:
             user_payload["previous_proposal_summary"] = req.previous_proposal_summary.strip()
 
-        sys_prompt = (
-            f"{_SYSTEM_PROMPT}\n{_GEOGRAPHY_EXTRA_INSTRUCTIONS}"
-            if req.domain == "geography"
-            else _SYSTEM_PROMPT
-        )
+        sys_prompt = f"{_SYSTEM_PROMPT}\n{_GEOGRAPHY_EXTRA_INSTRUCTIONS}"
 
         raw = self._provider.complete_json(
             system_prompt=sys_prompt,
@@ -709,13 +747,33 @@ class EcologyInterpreter:
             if isinstance(lim, str) and lim.strip()
         ]
 
+        affected_sections = [
+            str(s).strip().lower()
+            for s in (raw.get("affected_sections") or [])
+            if isinstance(s, str) and s.strip()
+        ]
+        canonical_updates: list[CanonicalSummaryUpdate] = []
+        raw_canon = raw.get("canonical_updates") or []
+        if isinstance(raw_canon, list):
+            for item in raw_canon:
+                if isinstance(item, dict) and item.get("section") and item.get("summary_md"):
+                    with contextlib.suppress(PydanticValidationError):
+                        canonical_updates.append(
+                            CanonicalSummaryUpdate(
+                                section=item["section"],
+                                summary_md=str(item["summary_md"]).strip(),
+                            )
+                        )
+
         validation_issues = parse_issues + validate_ecology_changes(repo, world_id, changes)
 
         return EcologyProposal(
             world_id=world_id,
             base_event_seq=undo_state.last_event_seq,
-            summary=str(raw.get("summary") or "Proposed Ecology updates").strip(),
+            summary=str(raw.get("summary") or "Proposed world updates").strip(),
+            affected_sections=affected_sections,
             changes=changes,
+            canonical_updates=canonical_updates,
             assumptions=assumptions,
             questions=questions,
             limitations=limitations,

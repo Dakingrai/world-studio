@@ -268,6 +268,11 @@ export type PreviewVisualKind =
   | "terrain"
   | "other";
 
+export interface CanonicalSummaryUpdate {
+  section: "geography" | "environment" | "ecology" | "inhabitants" | "settlements" | "technology";
+  summary_md: string;
+}
+
 export interface ProposedChange {
   ref: string | null;
   summary: string;
@@ -279,6 +284,7 @@ export interface ProposedChange {
     | "UpdateDefinition"
     | "CreateInstance"
     | "UpdateInstance"
+    | "UpsertSingletonInstance"
     | "CreateRelationship";
   payload: Record<string, unknown>;
   spatial_preview: PlanarGeometry | null;
@@ -295,7 +301,9 @@ export interface EcologyProposal {
   world_id: string;
   base_event_seq: number;
   summary: string;
+  affected_sections?: string[];
   changes: ProposedChange[];
+  canonical_updates?: CanonicalSummaryUpdate[];
   assumptions: string[];
   questions: ClarificationQuestion[];
   limitations: string[];
@@ -854,7 +862,7 @@ export const api = {
   interpretEcology: (
     worldId: string,
     payload: {
-      domain?: "ecology" | "geography";
+      domain?: "world" | "ecology" | "geography";
       description: string;
       model?: string | null;
       spatial_context?: { geometry: PlanarGeometry; label?: string } | null;
@@ -870,12 +878,13 @@ export const api = {
   applyEcologyProposal: (
     worldId: string,
     payload: {
-      domain?: "ecology" | "geography";
+      domain?: "world" | "ecology" | "geography";
       description?: string | null;
       description_note_id?: string | null;
       label?: string;
       summary?: string;
       assumptions?: string[];
+      canonical_updates?: CanonicalSummaryUpdate[];
       changes: ProposedChange[];
     },
   ) =>

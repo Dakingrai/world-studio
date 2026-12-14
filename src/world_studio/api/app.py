@@ -1202,6 +1202,15 @@ def create_app(
                         payload=patch_payload,
                     )
                 )
+            elif ch.command_type == "UpsertSingletonInstance":
+                touched_terrain = True
+                steps.append(
+                    BatchStepInput(
+                        ref=None,
+                        command_type="UpsertSingletonInstance",
+                        payload=dict(ch.payload),
+                    )
+                )
             else:
                 steps.append(
                     BatchStepInput(
@@ -1211,23 +1220,65 @@ def create_app(
                     )
                 )
 
-        domain_tag = f"domain:{body.domain}"
-        domain_title = body.domain.capitalize()
+        existing_notes = repo.list_notes(world_id, include_deleted=False)
 
-        # Persist the updated domain description note atomically if provided
-        if body.description is not None and body.description.strip():
+        # Update canonical encyclopedia summaries for affected sections atomically (never overwrites manual author notes!)
+        for cu in body.canonical_updates:
+            sec_tag = f"domain:{cu.section}"
+            existing_canon = next(
+                (
+                    n
+                    for n in existing_notes
+                    if sec_tag in n.tags and "kind:canonical-summary" in n.tags
+                ),
+                None,
+            )
             steps.append(
                 BatchStepInput(
+                    ref=None,
                     command_type="UpsertNote",
                     payload={
-                        "note_id": body.description_note_id,
-                        "title": f"{domain_title} Description",
-                        "body_md": body.description,
-                        "tags": [domain_tag, "world-description"],
+                        "note_id": existing_canon.note_id if existing_canon else None,
+                        "title": f"{cu.section.capitalize()} — Canonical Summary",
+                        "body_md": cu.summary_md,
+                        "tags": [sec_tag, "kind:canonical-summary"],
                         "attachments": [{"target_kind": "world", "target_id": world_id}],
                     },
                 )
             )
+
+        domain_tag = f"domain:{body.domain}"
+        domain_title = "Shape World" if body.domain == "world" else body.domain.capitalize()
+
+        # Persist the author instruction (for Shape World) or domain description note atomically
+        if body.description is not None and body.description.strip():
+            if body.domain == "world":
+                steps.append(
+                    BatchStepInput(
+                        ref=None,
+                        command_type="UpsertNote",
+                        payload={
+                            "title": f"Author Instruction — {body.label}",
+                            "body_md": body.description,
+                            "tags": ["kind:author-instruction", "shape-world"],
+                            "attachments": [{"target_kind": "world", "target_id": world_id}],
+                        },
+                    )
+                )
+            else:
+                steps.append(
+                    BatchStepInput(
+                        ref=None,
+                        command_type="UpsertNote",
+                        payload={
+                            "note_id": body.description_note_id,
+                            "title": f"{domain_title} Description",
+                            "body_md": body.description,
+                            "tags": [domain_tag, "world-description"],
+                            "attachments": [{"target_kind": "world", "target_id": world_id}],
+                        },
+                    )
+                )
 
         # Record AI assumptions and provenance using existing Notes mechanism
         if body.assumptions:
@@ -1235,6 +1286,7 @@ def create_app(
             summary_block = f"{body.summary}\n\n" if body.summary.strip() else ""
             steps.append(
                 BatchStepInput(
+                    ref=None,
                     command_type="UpsertNote",
                     payload={
                         "title": f"{domain_title} Assumptions — {body.label}",

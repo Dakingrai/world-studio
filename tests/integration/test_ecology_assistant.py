@@ -202,6 +202,12 @@ def test_ecology_interpret_apply_and_single_click_undo(tmp_path: Path) -> None:
         "limitations": [
             "Dynamic livestock grazing simulation rules are not yet implemented; animals appear visually in 3D."
         ],
+        "canonical_updates": [
+            {
+                "section": "ecology",
+                "summary_md": "A wooden-fenced Lower Meadow Pasture beside the river holds one adult cow (Daisy) with a timber shelter nearby.",
+            }
+        ],
     }
 
     provider = FakeLLMProvider(fake_llm_output)
@@ -234,6 +240,7 @@ def test_ecology_interpret_apply_and_single_click_undo(tmp_path: Path) -> None:
             "label": "Lower meadow cattle",
             "summary": proposal["summary"],
             "assumptions": proposal["assumptions"],
+            "canonical_updates": proposal["canonical_updates"],
             "changes": proposal["changes"],
         },
     )
@@ -247,7 +254,8 @@ def test_ecology_interpret_apply_and_single_click_undo(tmp_path: Path) -> None:
     assert len(rels) == 1
     assert rels[0]["rel_type"] == "grazes_in"
     notes = client.get(f"/api/worlds/{wid}/notes").json()
-    assert any("world-description" in n["tags"] for n in notes)
+    assert any("kind:author-instruction" in n["tags"] for n in notes)
+    assert any("kind:canonical-summary" in n["tags"] for n in notes)
     assert any("ai-assumptions" in n["tags"] for n in notes)
 
     # 3. Single-click Undo reverts ALL created definitions, instances, relationships, and notes

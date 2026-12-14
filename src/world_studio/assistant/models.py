@@ -8,7 +8,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from world_studio.core.types import PlanarGeometry
 
-AssistantDomain = Literal["ecology", "geography"]
+AssistantDomain = Literal["world", "ecology", "geography"]
 
 AllowedProposalCommandType = Literal[
     "RegisterArchetype",
@@ -18,6 +18,7 @@ AllowedProposalCommandType = Literal[
     "UpdateDefinition",
     "CreateInstance",
     "UpdateInstance",
+    "UpsertSingletonInstance",
     "CreateRelationship",
 ]
 
@@ -91,13 +92,29 @@ class ValidationIssue(BaseModel):
     message: str
 
 
+class CanonicalSummaryUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    section: Literal[
+        "geography",
+        "environment",
+        "ecology",
+        "inhabitants",
+        "settlements",
+        "technology",
+    ]
+    summary_md: str = Field(min_length=1)
+
+
 class EcologyProposal(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     world_id: str
     base_event_seq: int
     summary: str
+    affected_sections: list[str] = Field(default_factory=list)
     changes: list[ProposedChange] = Field(default_factory=list)
+    canonical_updates: list[CanonicalSummaryUpdate] = Field(default_factory=list)
     assumptions: list[str] = Field(default_factory=list)
     questions: list[ClarificationQuestion] = Field(default_factory=list)
     limitations: list[str] = Field(default_factory=list)
@@ -107,10 +124,11 @@ class EcologyProposal(BaseModel):
 class ApplyEcologyProposalRequest(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    domain: AssistantDomain = "ecology"
+    domain: AssistantDomain = "world"
     description: str | None = None
     description_note_id: str | None = None
-    label: str = "Apply Ecology interpretation"
+    label: str = "Shape World update"
     summary: str = ""
     assumptions: list[str] = Field(default_factory=list)
+    canonical_updates: list[CanonicalSummaryUpdate] = Field(default_factory=list)
     changes: list[ProposedChange] = Field(min_length=1)

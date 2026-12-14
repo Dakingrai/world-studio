@@ -30,15 +30,17 @@ import { CatalogWorkspace } from "./workspaces/CatalogWorkspace";
 import { EcologyWorkspace } from "./workspaces/EcologyWorkspace";
 import { EntitiesWorkspace } from "./workspaces/EntitiesWorkspace";
 import { EnvironmentOverview } from "./workspaces/EnvironmentOverview";
-import { GeographyDescriptionView } from "./workspaces/GeographyDescriptionView";
+import { GeographyEncyclopediaView } from "./workspaces/GeographyEncyclopediaView";
 import { HistoryWorkspace } from "./workspaces/HistoryWorkspace";
 import { NotesWorkspace } from "./workspaces/NotesWorkspace";
 import { RulesWorkspace } from "./workspaces/RulesWorkspace";
+import { ShapeWorldWorkspace } from "./workspaces/ShapeWorldWorkspace";
 import { Explore3DWorkspace } from "./viewer3d/Explore3DWorkspace";
 
 export type AppSurface = "world" | "studio";
 
 export type StudioSection =
+  | "shape_world"
   | "geography"
   | "environment"
   | "ecology"
@@ -75,7 +77,8 @@ export const App: React.FC = () => {
     return "world";
   });
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
-  const [studioSection, setStudioSection] = useState<StudioSection>("environment");
+  const [studioSection, setStudioSection] = useState<StudioSection>("shape_world");
+  const [shapePromptHint, setShapePromptHint] = useState<string | null>(null);
   const [geographyMode, setGeographyMode] = useState<"description" | "map_tools">("description");
   const setActiveTab = useCallback((tab: StudioTab) => {
     if (tab === "explore3d") {
@@ -642,6 +645,16 @@ export const App: React.FC = () => {
 
   const STUDIO_NAV: Array<{ id: StudioSection; label: string; badge?: string; icon: React.ReactNode }> = [
     {
+      id: "shape_world",
+      label: "Shape World",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 3l1.9 4.9L19 9.8l-5.1 1.9L12 17l-1.9-5.3L5 9.8l5.1-1.9L12 3Z" />
+          <path d="M19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9L19 15Z" />
+        </svg>
+      ),
+    },
+    {
       id: "geography",
       label: "Geography",
       icon: (
@@ -882,6 +895,25 @@ export const App: React.FC = () => {
         </nav>
 
         <main className="studio-main-stage">
+          {/* SHAPE WORLD (Central Natural-Language Authoring Surface) */}
+          {studioSection === "shape_world" && activeWorld && (
+            <ShapeWorldWorkspace
+              world={activeWorld}
+              activeChunks={activeChunks}
+              layers={layers}
+              instances={instances}
+              notes={notes}
+              warnings={warnings}
+              initialPromptHint={shapePromptHint}
+              onRefresh={refreshActive}
+              onEnterWorld3D={() => setAppSurface("world")}
+              onOpenSection={(sec) => {
+                if (sec === "geography") setGeographyMode("description");
+                setStudioSection(sec as StudioSection);
+              }}
+            />
+          )}
+
           {/* ENVIRONMENT OVERVIEW (Default Studio Landing matching mockup) */}
           {studioSection === "environment" && activeWorld && (
             <EnvironmentOverview
@@ -925,7 +957,7 @@ export const App: React.FC = () => {
                     className={`ecology-mode-btn ${geographyMode === "description" ? "active" : ""}`}
                     onClick={() => setGeographyMode("description")}
                   >
-                    Description
+                    Encyclopedia
                   </button>
                   <button
                     type="button"
@@ -941,16 +973,25 @@ export const App: React.FC = () => {
               </div>
 
               {geographyMode === "description" ? (
-                <GeographyDescriptionView
+                <GeographyEncyclopediaView
                   world={activeWorld}
                   activeChunks={activeChunks}
                   layers={layers}
+                  archetypes={archetypes}
                   instances={instances}
                   notes={notes}
                   warnings={warnings}
                   onRefresh={refreshActive}
-                  onEnterWorld3D={() => setAppSurface("world")}
+                  onShapeInWorld={(hint) => {
+                    setShapePromptHint(hint ?? null);
+                    setStudioSection("shape_world");
+                  }}
                   onOpenMapTools={() => setGeographyMode("map_tools")}
+                  onJumpToMap={(xM, yM) => {
+                    setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+                    setGeographyMode("map_tools");
+                    void handleInspectPoint(xM, yM);
+                  }}
                 />
               ) : (
             <div className="workspace-body" style={{ flex: 1, minHeight: 0 }} data-testid="world-workspace">
