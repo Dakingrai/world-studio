@@ -2,14 +2,19 @@ import { Container, getContainer } from "@cloudflare/containers";
 
 export interface Env {
   ASSETS: Fetcher;
+  WORLD_DATA: R2Bucket;
   WORLD_STUDIO_CONTAINER: DurableObjectNamespace<WorldStudioContainer>;
 }
 
+const R2_DB_KEY = "world_studio.sqlite";
+const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
+
 /**
- * Single persistent World Studio backend container (FastAPI + NumPy + SQLite).
- * Scales to zero after 15 minutes of inactivity to stay within the $5/mo Workers Paid base.
+ * Single persistent World Studio backend container (FastAPI + NumPy + SQLite) backed by Cloudflare R2.
+ * Scales to zero after 15 minutes of inactivity; automatically restores SQLite from R2 on wake and
+ * persists backups to R2 after mutating API calls and before sleep.
  */
-export class WorldStudioContainer extends Container {
+export class WorldStudioContainer extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = "15m";
   envVars = {
@@ -17,11 +22,94 @@ export class WorldStudioContainer extends Container {
     PORT: "8080",
   };
 
+  private hydrated = false;
+  private hydratePromise: Promise<void> | null = null;
+  private persistInFlight = false;
+
+  private async ensureHydrated(): Promise<void> {
+    if (this.hydrated) return;
+    if (!this.hydratePromise) {
+      this.hydratePromise = (async () => {
+        try {
+          const obj = await this.env.WORLD_DATA.get(R2_DB_KEY);
+          if (obj) {
+            const bytes = await obj.arrayBuffer();
+            const res = await this.containerFetch(
+              new Request("http://container/_internal/db", {
+                method: "PUT",
+                body: bytes,
+                headers: { "content-type": "application/octet-stream" },
+              }),
+            );
+            console.log(
+              JSON.stringify({
+                event: "r2_hydrate",
+                status: res.status,
+                bytes: bytes.byteLength,
+              }),
+            );
+          } else {
+            console.log(JSON.stringify({ event: "r2_hydrate_empty" }));
+          }
+          this.hydrated = true;
+        } catch (err) {
+          console.error(
+            JSON.stringify({
+              event: "r2_hydrate_error",
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+        } finally {
+          this.hydratePromise = null;
+        }
+      })();
+    }
+    await this.hydratePromise;
+  }
+
+  private async persistToR2(): Promise<void> {
+    if (this.persistInFlight || !this.hydrated) return;
+    this.persistInFlight = true;
+    try {
+      const res = await this.containerFetch(new Request("http://container/_internal/db"));
+      if (res.ok) {
+        const bytes = await res.arrayBuffer();
+        if (bytes.byteLength > 0) {
+          await this.env.WORLD_DATA.put(R2_DB_KEY, bytes, {
+            httpMetadata: { contentType: "application/octet-stream" },
+          });
+          console.log(JSON.stringify({ event: "r2_persist", bytes: bytes.byteLength }));
+        }
+      }
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "r2_persist_error",
+          message: err instanceof Error ? err.message : String(err),
+        }),
+      );
+    } finally {
+      this.persistInFlight = false;
+    }
+  }
+
+  override async fetch(request: Request): Promise<Response> {
+    await this.ensureHydrated();
+    const res = await super.fetch(request);
+    if (MUTATING_METHODS.has(request.method.toUpperCase()) && res.ok) {
+      this.ctx.waitUntil(this.persistToR2());
+    }
+    return res;
+  }
+
   override onStart(): void {
+    this.hydrated = false;
     console.log(JSON.stringify({ event: "container_start", service: "world-studio" }));
   }
 
-  override onStop(): void {
+  override async onStop(): Promise<void> {
+    await this.persistToR2();
+    this.hydrated = false;
     console.log(JSON.stringify({ event: "container_stop", service: "world-studio" }));
   }
 
@@ -40,7 +128,12 @@ export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
 
-    // Proxy all World Studio API calls to the singleton backend container
+    // Block external access to internal container DB sync routes
+    if (url.pathname.startsWith("/_internal/")) {
+      return new Response("Not Found", { status: 404 });
+    }
+
+    // Proxy all World Studio API calls to the singleton R2-backed backend container
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") {
       const container = getContainer(env.WORLD_STUDIO_CONTAINER, "primary");
       return container.fetch(request);
