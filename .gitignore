@@ -17,6 +17,8 @@ data/
 .tools/
 studio-web/node_modules/
 studio-web/dist/
+deploy/cloudflare/node_modules/
+deploy/cloudflare/.wrangler/
 *.tsbuildinfo
 
 
