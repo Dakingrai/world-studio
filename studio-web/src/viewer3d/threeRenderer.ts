@@ -1,230 +1,848 @@
 /**
- * Three.js rendering backend for Stage M4a (Rough 3D Viewer) & foundation for M4b (ADR-006).
+ * Milestone 4b — Painterly Three.js Village Renderer (ADR-006).
  *
- * Consumes pure renderer-agnostic MeshBatch3D buffers from sceneBuilder.ts and provides
- * Three.js OrbitControls, directional sun + sky hemisphere lighting, Raycaster picking,
- * and 2D HUD anchor projection—ready for M4b toon shaders, reflective water, clouds, and Kuwahara pass.
+ * Implements the Three.js visual pipeline from reference/style-test-02-painterly-village.html:
+ * - 42° FOV Y-up camera with damped OrbitControls, ground-hugging eye-level walking mode,
+ *   WASD/Arrow walking, smooth preset tweens, and "From Above" overview.
+ * - MeshToonMaterial ramp shading + moving cloud-shadow & wind-sway vertex patches.
+ * - Soft PCF directional sun shadows + hemisphere sky/meadow fill + painted sky dome & drifting clouds.
+ * - EffectComposer post-processing: RenderPass -> Kuwahara painterly filter -> Grade (saturation/warmth/grain) -> OutputPass.
+ * - Differential static vs. dynamic world groups so daily/seasonal simulation playback stays smooth.
  */
 
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { AABB3D, MeshBatch3D, PickableEntity3D, Vec3 } from "./sceneBuilder";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import {
+  GradeShader,
+  KuwaharaShader,
+  type PainterlyMaterialKit,
+  col,
+  createPainterlyMaterialKit,
+  createPainterlySkyDome,
+  createSeededRng,
+  sstep,
+} from "./painterlyMaterials";
+import type {
+  AABB3D,
+  CameraPreset3D,
+  PickableEntity3D,
+  Vec3,
+  WorldScene3D,
+} from "./sceneBuilder";
+import {
+  type AnimatedVillagerHandle,
+  appendTreeGeometries,
+  buildCartAsset,
+  buildCobbledPathMesh,
+  buildCottageAsset,
+  buildCropFieldAsset,
+  buildGranaryAsset,
+  buildMergedMesh,
+  buildPainterlyTerrainAndMeadow,
+  buildPersonAsset,
+  buildRiverWaterAndBanks,
+  buildSchoolhouseAsset,
+  worldToThree,
+} from "./villageAssetKit";
 
-function buildBufferGeometry(batch: MeshBatch3D): THREE.BufferGeometry {
-  const geom = new THREE.BufferGeometry();
-  const count = batch.vertexCount;
-  const positions = new Float32Array(count * 3);
-  const normals = new Float32Array(count * 3);
-  const colors = new Float32Array(count * 3);
+export interface ThreeRendererOptions {
+  onCameraChange?: () => void;
+  initialPainterlyFilter?: boolean;
+  initialSaturation?: number;
+}
 
-  const src = batch.vertices;
-  for (let i = 0; i < count; i++) {
-    const base = i * 10;
-    const dst = i * 3;
-    positions[dst] = src[base];
-    positions[dst + 1] = src[base + 1];
-    positions[dst + 2] = src[base + 2];
+interface SmokeParticle {
+  sprite: THREE.Sprite;
+  origin: THREE.Vector3;
+  phase: number;
+  seed: number;
+}
 
-    normals[dst] = src[base + 3];
-    normals[dst + 1] = src[base + 4];
-    normals[dst + 2] = src[base + 5];
+interface CirclingBird {
+  group: THREE.Group;
+  leftWing: THREE.Mesh;
+  rightWing: THREE.Mesh;
+  phase: number;
+  radius: number;
+  speed: number;
+  heightOffset: number;
+}
 
-    colors[dst] = src[base + 6];
-    colors[dst + 1] = src[base + 7];
-    colors[dst + 2] = src[base + 8];
-  }
+interface FlutterButterfly {
+  group: THREE.Group;
+  w1: THREE.Mesh;
+  w2: THREE.Mesh;
+  phase: number;
+  cx: number;
+  cz: number;
+}
 
-  geom.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geom.setAttribute("normal", new THREE.BufferAttribute(normals, 3));
-  geom.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  geom.setIndex(new THREE.Uint32BufferAttribute(batch.indices, 1));
-  geom.computeBoundingSphere();
-  return geom;
+function disposeGroupGeometries(group: THREE.Group): void {
+  const seen = new Set<THREE.BufferGeometry>();
+  group.traverse((obj) => {
+    const mesh = obj as THREE.Mesh;
+    if (mesh.geometry && !seen.has(mesh.geometry)) {
+      seen.add(mesh.geometry);
+      mesh.geometry.dispose();
+    }
+  });
 }
 
 export class ThreeVillageRenderer {
-  private renderer: THREE.WebGLRenderer;
-  private scene: THREE.Scene;
-  private camera: THREE.PerspectiveCamera;
-  private controls: OrbitControls;
-  private hemiLight: THREE.HemisphereLight;
-  private sunLight: THREE.DirectionalLight;
-  private fog: THREE.Fog;
+  private readonly renderer: THREE.WebGLRenderer;
+  private readonly composer: EffectComposer;
+  private readonly kuwaharaPass: ShaderPass;
+  private readonly gradePass: ShaderPass;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
+  private readonly controls: OrbitControls;
+  private readonly kit: PainterlyMaterialKit;
 
-  private opaqueMeshObj: THREE.Mesh | null = null;
-  private waterMeshObj: THREE.Mesh | null = null;
-  private opaqueMat: THREE.MeshLambertMaterial;
-  private waterMat: THREE.MeshPhongMaterial;
+  private readonly skyDome: THREE.Mesh<THREE.SphereGeometry, THREE.ShaderMaterial>;
+  private readonly hemiLight: THREE.HemisphereLight;
+  private readonly sunLight: THREE.DirectionalLight;
+  private readonly fog: THREE.Fog;
+
+  private readonly staticWorldGroup = new THREE.Group();
+  private readonly dynamicWorldGroup = new THREE.Group();
+  private readonly atmosphereGroup = new THREE.Group();
+
+  private clouds: Array<{ sprite: THREE.Sprite; baseX: number; baseZ: number }> = [];
+  private smokeParticles: SmokeParticle[] = [];
+  private birds: CirclingBird[] = [];
+  private butterflies: FlutterButterfly[] = [];
+  private motes: { points: THREE.Points; basePositions: Float32Array } | null = null;
+  private villagers: AnimatedVillagerHandle[] = [];
+
+  private sampleThreeGroundY: (tx: number, tz: number) => number | null = () => null;
+  private villageFocusThree = new THREE.Vector3(75, 12, -80);
+  private lastStaticKey = "";
+  private sunTimeHours = 10.5;
+  private seasonProgress = 0.0;
+
+  private tween: {
+    t: number;
+    duration: number;
+    p0: THREE.Vector3;
+    t0: THREE.Vector3;
+    p1: THREE.Vector3;
+    t1: THREE.Vector3;
+  } | null = null;
+
+  private readonly keysDown = new Set<string>();
+  private readonly onKeyDownBound: (e: KeyboardEvent) => void;
+  private readonly onKeyUpBound: (e: KeyboardEvent) => void;
 
   private rafId: number | null = null;
+  private lastClockS = 0;
+  private readonly clock = new THREE.Clock();
   private disposed = false;
-  private onCameraChange?: () => void;
+  private readonly onCameraChange?: () => void;
 
-  constructor(canvas: HTMLCanvasElement, opts?: { onCameraChange?: () => void }) {
+  constructor(canvas: HTMLCanvasElement, opts?: ThreeRendererOptions) {
     this.onCameraChange = opts?.onCameraChange;
 
     this.renderer = new THREE.WebGLRenderer({
       canvas,
-      antialias: true,
+      antialias: false,
       powerPreference: "high-performance",
     });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.toneMapping = THREE.NeutralToneMapping;
+    this.renderer.toneMappingExposure = 1.0;
 
+    const haze = col("#cfe6f3");
     this.scene = new THREE.Scene();
-    const initSky = new THREE.Color(0.38, 0.54, 0.72);
-    this.scene.background = initSky.clone();
-    this.fog = new THREE.Fog(initSky.clone(), 450, 2200);
+    this.scene.background = haze;
+    this.fog = new THREE.Fog(haze, 85, 440);
     this.scene.fog = this.fog;
 
-    // World Studio uses planar metric (x East, y North) and z Elevation (+Z Up)
-    this.camera = new THREE.PerspectiveCamera(45, 1.6, 1.5, 6000);
-    this.camera.up.set(0, 0, 1);
-    this.camera.position.set(-160, -160, 220);
+    this.camera = new THREE.PerspectiveCamera(42, 16 / 10, 0.2, 1600);
+    this.camera.up.set(0, 1, 0);
+    this.camera.position.set(75, 14, -36);
+
+    this.kit = createPainterlyMaterialKit();
+
+    this.skyDome = createPainterlySkyDome();
+    this.scene.add(this.skyDome);
+
+    this.hemiLight = new THREE.HemisphereLight("#c4dcf0", "#9aa565", 1.15);
+    this.scene.add(this.hemiLight);
+
+    this.sunLight = new THREE.DirectionalLight("#ffe8c2", 3.0);
+    this.sunLight.castShadow = true;
+    this.sunLight.shadow.mapSize.set(2048, 2048);
+    Object.assign(this.sunLight.shadow.camera, {
+      left: -68,
+      right: 68,
+      top: 68,
+      bottom: -68,
+      near: 5,
+      far: 260,
+    });
+    this.sunLight.shadow.bias = -0.0006;
+    this.sunLight.shadow.normalBias = 0.04;
+    this.sunLight.shadow.radius = 3;
+    this.scene.add(this.sunLight, this.sunLight.target);
+
+    this.scene.add(this.staticWorldGroup);
+    this.scene.add(this.dynamicWorldGroup);
+    this.scene.add(this.atmosphereGroup);
+
+    this.initSkyClouds();
+
+    // Post-processing pipeline: RenderPass -> Kuwahara -> Grade -> OutputPass
+    const rt = new THREE.WebGLRenderTarget(1, 1, {
+      type: THREE.HalfFloatType,
+      samples: 4,
+    });
+    this.composer = new EffectComposer(this.renderer, rt);
+    this.composer.addPass(new RenderPass(this.scene, this.camera));
+    this.kuwaharaPass = new ShaderPass(KuwaharaShader);
+    this.kuwaharaPass.enabled = opts?.initialPainterlyFilter ?? true;
+    this.composer.addPass(this.kuwaharaPass);
+
+    this.gradePass = new ShaderPass(GradeShader);
+    this.gradePass.uniforms.sat.value = opts?.initialSaturation ?? 1.15;
+    this.composer.addPass(this.gradePass);
+    this.composer.addPass(new OutputPass());
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
+    this.controls.minDistance = 2.0;
+    this.controls.maxDistance = 520;
+    this.controls.maxPolarAngle = Math.PI * 0.495;
+    this.controls.minPolarAngle = 0.08;
     this.controls.screenSpacePanning = false;
-    this.controls.minDistance = 16;
-    this.controls.maxDistance = 4500;
-    this.controls.maxPolarAngle = Math.PI * 0.485;
+    this.controls.addEventListener("start", () => {
+      this.tween = null;
+    });
     this.controls.addEventListener("change", () => {
       this.onCameraChange?.();
     });
 
-    this.hemiLight = new THREE.HemisphereLight(0xdbeafe, 0x4b443c, 0.85);
-    this.hemiLight.position.set(0, 0, 400);
-    this.scene.add(this.hemiLight);
+    // Gentle WASD / Arrow-key eye-level walking (ignored when typing in inputs)
+    this.onKeyDownBound = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      const k = e.key.toLowerCase();
+      if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(k)) {
+        this.keysDown.add(k);
+        this.tween = null;
+      }
+    };
+    this.onKeyUpBound = (e: KeyboardEvent) => {
+      this.keysDown.delete(e.key.toLowerCase());
+    };
+    window.addEventListener("keydown", this.onKeyDownBound);
+    window.addEventListener("keyup", this.onKeyUpBound);
 
-    this.sunLight = new THREE.DirectionalLight(0xfff4dc, 1.35);
-    this.sunLight.position.set(180, -100, 320);
-    this.scene.add(this.sunLight);
-
-    this.opaqueMat = new THREE.MeshLambertMaterial({
-      vertexColors: true,
-      side: THREE.DoubleSide,
-    });
-    this.waterMat = new THREE.MeshPhongMaterial({
-      vertexColors: true,
-      transparent: true,
-      opacity: 0.86,
-      shininess: 70,
-      specular: new THREE.Color(0xdbeafe),
-      depthWrite: false,
-      side: THREE.DoubleSide,
-    });
-
+    this.applySunPosition();
     this.startLoop();
   }
 
+  private initSkyClouds(): void {
+    const rng = createSeededRng(42);
+    const R = (a: number, b: number) => a + (b - a) * rng();
+    for (let i = 0; i < 14; i++) {
+      const mat = new THREE.SpriteMaterial({
+        map: this.kit.cloudTextures[i % this.kit.cloudTextures.length],
+        fog: false,
+        depthWrite: false,
+        transparent: true,
+      });
+      const sp = new THREE.Sprite(mat);
+      const ang = (i / 14) * Math.PI * 2 + R(-0.18, 0.18);
+      const dist = R(270, 360);
+      const sc = R(88, 165);
+      const bx = Math.cos(ang) * dist;
+      const bz = Math.sin(ang) * dist;
+      sp.position.set(bx, R(52, 122), bz);
+      sp.scale.set(sc, sc * 0.625, 1);
+      this.clouds.push({ sprite: sp, baseX: bx, baseZ: bz });
+      this.scene.add(sp);
+    }
+  }
+
   private startLoop(): void {
+    this.clock.start();
     const tick = () => {
       if (this.disposed) return;
+      const elapsed = this.clock.getElapsedTime();
+      const dt = Math.min(0.1, Math.max(0.001, elapsed - this.lastClockS));
+      this.lastClockS = elapsed;
+      this.frame(elapsed, dt);
       this.rafId = window.requestAnimationFrame(tick);
-      this.controls.update();
-      this.renderer.render(this.scene, this.camera);
     };
     this.rafId = window.requestAnimationFrame(tick);
   }
 
-  setViewportSize(width: number, height: number): void {
-    const w = Math.max(1, Math.floor(width));
-    const h = Math.max(1, Math.floor(height));
+  private frame(t: number, dt: number): void {
+    this.kit.uTime.value = t;
+
+    // Smooth camera preset tween
+    if (this.tween) {
+      this.tween.t = Math.min(1, this.tween.t + dt / this.tween.duration);
+      const k = this.tween.t * this.tween.t * (3 - 2 * this.tween.t);
+      this.camera.position.lerpVectors(this.tween.p0, this.tween.p1, k);
+      this.controls.target.lerpVectors(this.tween.t0, this.tween.t1, k);
+      if (this.tween.t >= 1) this.tween = null;
+    }
+
+    // Keyboard WASD / Arrow walking along ground plane
+    if (this.keysDown.size > 0) {
+      const fwd = new THREE.Vector3();
+      this.camera.getWorldDirection(fwd);
+      fwd.y = 0;
+      if (fwd.lengthSq() > 1e-5) fwd.normalize();
+      const right = new THREE.Vector3(-fwd.z, 0, fwd.x);
+
+      let moveFwd = 0;
+      let moveRight = 0;
+      if (this.keysDown.has("w") || this.keysDown.has("arrowup")) moveFwd += 1;
+      if (this.keysDown.has("s") || this.keysDown.has("arrowdown")) moveFwd -= 1;
+      if (this.keysDown.has("d") || this.keysDown.has("arrowright")) moveRight += 1;
+      if (this.keysDown.has("a") || this.keysDown.has("arrowleft")) moveRight -= 1;
+
+      if (moveFwd !== 0 || moveRight !== 0) {
+        const speed = 14.0 * dt;
+        const step = new THREE.Vector3()
+          .addScaledVector(fwd, moveFwd)
+          .addScaledVector(right, moveRight)
+          .normalize()
+          .multiplyScalar(speed);
+        const prevGround = this.sampleThreeGroundY(this.camera.position.x, this.camera.position.z);
+        this.camera.position.add(step);
+        this.controls.target.add(step);
+        const nextGround = this.sampleThreeGroundY(this.camera.position.x, this.camera.position.z);
+        if (prevGround !== null && nextGround !== null) {
+          const dy = nextGround - prevGround;
+          this.camera.position.y += dy;
+          this.controls.target.y += dy;
+        }
+      }
+    }
+
+    this.controls.update();
+
+    // Keep camera above ground grass
+    const camGround = this.sampleThreeGroundY(this.camera.position.x, this.camera.position.z);
+    if (camGround !== null && this.camera.position.y < camGround + 0.85) {
+      this.camera.position.y = camGround + 0.85;
+    }
+
+    // Drift sky clouds gently around the village focus
+    for (const c of this.clouds) {
+      c.baseX += dt * 1.25;
+      if (c.baseX > 380) c.baseX = -380;
+      c.sprite.position.x = this.villageFocusThree.x + c.baseX;
+      c.sprite.position.z = this.villageFocusThree.z + c.baseZ;
+    }
+
+    // Update sunlit motes, chimney smoke, birds, butterflies & villager idle breathing
+    if (this.motes) {
+      const mp = this.motes.points.geometry.attributes.position as THREE.BufferAttribute;
+      const b = this.motes.basePositions;
+      for (let i = 0; i < mp.count; i++) {
+        mp.setXYZ(
+          i,
+          b[i * 3] + Math.sin(t * 0.3 + i) * 0.4,
+          b[i * 3 + 1] + Math.sin(t * 0.5 + i * 1.7) * 0.3,
+          b[i * 3 + 2] + Math.cos(t * 0.27 + i * 0.7) * 0.4,
+        );
+      }
+      mp.needsUpdate = true;
+    }
+
+    for (const sp of this.smokeParticles) {
+      const age = (t / 9.0 + sp.phase) % 1.0;
+      sp.sprite.position.set(
+        sp.origin.x + age * 4.8 + Math.sin(age * 6 + sp.seed) * 0.35,
+        sp.origin.y + age * 7.2,
+        sp.origin.z + age * 1.8 + Math.cos(age * 5 + sp.seed) * 0.35,
+      );
+      const sc = 0.55 + age * 2.7;
+      sp.sprite.scale.set(sc, sc, 1);
+      sp.sprite.material.opacity = sstep(0, 0.12, age) * (1 - age) * 0.52;
+    }
+
+    for (const b of this.birds) {
+      const a = b.phase + t * b.speed;
+      b.group.position.set(
+        this.villageFocusThree.x + Math.cos(a) * b.radius,
+        this.villageFocusThree.y + 24 + b.heightOffset + Math.sin(t * 0.5 + b.phase) * 1.2,
+        this.villageFocusThree.z + Math.sin(a) * b.radius,
+      );
+      b.group.rotation.set(0, -a, -0.22);
+      const fl = Math.sin(t * 0.6 + b.phase) > 0.2 ? 0.72 : 0.12;
+      const wingAng = Math.sin(t * 9.0 + b.phase * 3.0) * fl + 0.1;
+      b.leftWing.rotation.z = wingAng;
+      b.rightWing.rotation.z = -wingAng;
+    }
+
+    for (const f of this.butterflies) {
+      const x = f.cx + Math.sin(t * 0.55 + f.phase) * 2.2 + Math.sin(t * 1.4 + f.phase * 2) * 0.6;
+      const z = f.cz + Math.cos(t * 0.45 + f.phase) * 2.2 + Math.cos(t * 1.1 + f.phase) * 0.5;
+      const gy = this.sampleThreeGroundY(x, z) ?? this.villageFocusThree.y;
+      f.group.position.set(
+        x,
+        gy + 0.75 + Math.sin(t * 2.3 + f.phase) * 0.32 + Math.sin(t * 5 + f.phase) * 0.08,
+        z,
+      );
+      f.group.rotation.y = t * 0.6 + f.phase;
+      const w = 0.25 + Math.sin(t * 24 + f.phase) * 0.92;
+      f.w1.rotation.z = w;
+      f.w2.rotation.z = -w;
+    }
+
+    for (const v of this.villagers) {
+      v.head.rotation.y = Math.sin(t * 0.42 + v.phase) * 0.35;
+      v.rightArm.rotation.x = Math.sin(t * 0.8 + v.phase) * 0.06;
+      v.rightArm.rotation.z = 0.07;
+    }
+
+    this.skyDome.position.copy(this.camera.position);
+    this.composer.render();
+  }
+
+  setViewportSize(widthPx: number, heightPx: number): void {
+    const w = Math.max(1, Math.floor(widthPx));
+    const h = Math.max(1, Math.floor(heightPx));
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(w, h, false);
-    this.onCameraChange?.();
+    this.composer.setSize(w, h);
+    const drawBuf = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.kuwaharaPass.uniforms.resolution.value.copy(drawBuf);
+    this.gradePass.uniforms.resolution.value.copy(drawBuf);
   }
 
-  setSceneMeshes(opaque: MeshBatch3D, water: MeshBatch3D): void {
-    if (this.opaqueMeshObj) {
-      this.scene.remove(this.opaqueMeshObj);
-      this.opaqueMeshObj.geometry.dispose();
-      this.opaqueMeshObj = null;
-    }
-    if (this.waterMeshObj) {
-      this.scene.remove(this.waterMeshObj);
-      this.waterMeshObj.geometry.dispose();
-      this.waterMeshObj = null;
+  setPainterlyFilter(enabled: boolean): void {
+    this.kuwaharaPass.enabled = enabled;
+  }
+
+  setSaturation(saturation: number): void {
+    this.gradePass.uniforms.sat.value = THREE.MathUtils.clamp(saturation, 0.6, 2.2);
+  }
+
+  /**
+   * Populate or update the painterly 3D scene from read-only WorldScene3D descriptors.
+   * Caches static terrain, grass, cottages, trees & paths across clock ticks while updating
+   * growing crops, granary stock sacks, and villagers every tick.
+   */
+  setWorldScene(
+    sceneData: WorldScene3D,
+    opts: {
+      worldId: string;
+      chunkSizeM: number;
+      activeChunks: Set<string>;
+      showMoistureOverlay: boolean;
+      showAmbientFlora: boolean;
+      verticalExaggeration: number;
+      prngSeed: number;
+    },
+  ): void {
+    this.villageFocusThree = worldToThree(
+      sceneData.villageFocus[0],
+      sceneData.villageFocus[1],
+      sceneData.villageFocus[2],
+    );
+
+    const focMoist = sceneData.sampleMoisture(sceneData.villageFocus[0], sceneData.villageFocus[1]);
+    const moistBucket = opts.showMoistureOverlay && focMoist !== null ? Math.round(focMoist * 18) : -1;
+    const structSig = [
+      opts.worldId,
+      [...opts.activeChunks].sort().join(","),
+      opts.showMoistureOverlay ? `m${moistBucket}` : "mOff",
+      opts.showAmbientFlora ? "flora1" : "flora0",
+      opts.verticalExaggeration.toFixed(2),
+      opts.prngSeed,
+      sceneData.stats.terrainTriangles,
+      sceneData.placedAssets.buildings
+        .filter((b) => b.kind !== "granary")
+        .map((b) => `${b.instanceId}:${b.x.toFixed(1)},${b.y.toFixed(1)},${b.wallHeightM}`)
+        .join("|"),
+      sceneData.placedAssets.rivers.map((r) => `${r.instanceId}:${r.widthM}`).join("|"),
+      sceneData.placedAssets.trees.map((t) => `${t.instanceId}:${t.x},${t.y}`).join("|"),
+      sceneData.placedAssets.carts.map((c) => `${c.instanceId}:${c.x},${c.y}`).join("|"),
+    ].join("::");
+
+    if (structSig !== this.lastStaticKey) {
+      this.lastStaticKey = structSig;
+      this.rebuildStaticScene(sceneData, opts);
+      this.applySunPosition();
     }
 
-    if (opaque.vertexCount > 0 && opaque.triangleCount > 0) {
-      const geom = buildBufferGeometry(opaque);
-      this.opaqueMeshObj = new THREE.Mesh(geom, this.opaqueMat);
-      this.scene.add(this.opaqueMeshObj);
+    this.rebuildDynamicScene(sceneData);
+  }
+
+  private rebuildStaticScene(
+    sceneData: WorldScene3D,
+    opts: {
+      chunkSizeM: number;
+      activeChunks: Set<string>;
+      showMoistureOverlay: boolean;
+      showAmbientFlora: boolean;
+      prngSeed: number;
+    },
+  ): void {
+    disposeGroupGeometries(this.staticWorldGroup);
+    this.staticWorldGroup.clear();
+    this.clearAtmosphere();
+
+    const terrainBundle = buildPainterlyTerrainAndMeadow(sceneData, this.kit, opts);
+    this.sampleThreeGroundY = terrainBundle.sampleThreeGroundY;
+    this.staticWorldGroup.add(terrainBundle.group);
+
+    // Cobbled village paths
+    const cobbleMesh = buildCobbledPathMesh(
+      sceneData.placedAssets.paths,
+      this.kit,
+      this.sampleThreeGroundY,
+      opts.prngSeed,
+    );
+    if (cobbleMesh) this.staticWorldGroup.add(cobbleMesh);
+
+    // Reflective river water & bank boulders
+    const riverGroup = buildRiverWaterAndBanks(
+      sceneData.placedAssets.rivers,
+      this.kit,
+      terrainBundle.sampleWorldGroundZ,
+      opts.prngSeed,
+    );
+    this.staticWorldGroup.add(riverGroup);
+
+    // Houses & Schoolhouse (Granary is placed in dynamicWorldGroup so storage sacks update live)
+    const chimneyTops: THREE.Vector3[] = [];
+    for (const b of sceneData.placedAssets.buildings) {
+      if (b.kind === "granary") continue;
+      const built =
+        b.kind === "school"
+          ? buildSchoolhouseAsset(b, this.kit, this.sampleThreeGroundY)
+          : buildCottageAsset(b, this.kit, this.sampleThreeGroundY);
+      this.staticWorldGroup.add(built.group);
+      if (built.chimneyWorldTop) chimneyTops.push(built.chimneyWorldTop);
     }
-    if (water.vertexCount > 0 && water.triangleCount > 0) {
-      const geom = buildBufferGeometry(water);
-      this.waterMeshObj = new THREE.Mesh(geom, this.waterMat);
-      this.waterMeshObj.renderOrder = 1;
-      this.scene.add(this.waterMeshObj);
+
+    // Authoritative placed trees + optional ambient illustrative trees
+    const leafGeoms: THREE.BufferGeometry[] = [];
+    const barkGeoms: THREE.BufferGeometry[] = [];
+    for (const tr of sceneData.placedAssets.trees) {
+      const gy = terrainBundle.sampleWorldGroundZ(tr.x, tr.y) ?? tr.z;
+      appendTreeGeometries(tr, leafGeoms, barkGeoms, gy, true);
+    }
+    if (opts.showAmbientFlora) {
+      for (const tr of sceneData.placedAssets.ambientTrees) {
+        const gy = terrainBundle.sampleWorldGroundZ(tr.x, tr.y) ?? tr.z;
+        const nearFocus =
+          Math.hypot(tr.x - sceneData.villageFocus[0], tr.y - sceneData.villageFocus[1]) < 65;
+        appendTreeGeometries(tr, leafGeoms, barkGeoms, gy, nearFocus);
+      }
+    }
+    const leafMesh = buildMergedMesh(leafGeoms, this.kit, "leaf");
+    if (leafMesh) this.staticWorldGroup.add(leafMesh);
+    const barkMesh = buildMergedMesh(barkGeoms, this.kit, "bark");
+    if (barkMesh) this.staticWorldGroup.add(barkMesh);
+
+    // Wooden hand carts / equipment
+    for (const cart of sceneData.placedAssets.carts) {
+      const gz = terrainBundle.sampleWorldGroundZ(cart.x, cart.y) ?? cart.z;
+      this.staticWorldGroup.add(buildCartAsset({ ...cart, z: gz }, this.kit));
+    }
+
+    this.buildVillageAtmosphere(chimneyTops, opts.prngSeed);
+  }
+
+  private rebuildDynamicScene(sceneData: WorldScene3D): void {
+    disposeGroupGeometries(this.dynamicWorldGroup);
+    this.dynamicWorldGroup.clear();
+    this.villagers = [];
+
+    const sampleWorldZ = (wx: number, wy: number): number =>
+      this.sampleThreeGroundY(wx, -wy) ?? sceneData.sampleTerrainZ(wx, wy) ?? 0;
+
+    // Granary with live grain sacks & barrels scaled by food_stock_mass / storage_capacity_mass
+    for (const b of sceneData.placedAssets.buildings) {
+      if (b.kind !== "granary") continue;
+      const built = buildGranaryAsset(b, this.kit, this.sampleThreeGroundY);
+      this.dynamicWorldGroup.add(built.group);
+    }
+
+    // Cultivated paddy rice & upland cassava fields scaled live by crop_growth_progress & health
+    for (const field of sceneData.placedAssets.fields) {
+      this.dynamicWorldGroup.add(buildCropFieldAsset(field, this.kit, sampleWorldZ));
+    }
+
+    // Villagers scaled by inhabitant_age
+    for (const person of sceneData.placedAssets.people) {
+      const gz = sampleWorldZ(person.x, person.y);
+      const handle = buildPersonAsset({ ...person, z: gz }, this.kit);
+      this.villagers.push(handle);
+      this.dynamicWorldGroup.add(handle.group);
+    }
+  }
+
+  private clearAtmosphere(): void {
+    for (const sp of this.smokeParticles) sp.sprite.material.dispose();
+    this.smokeParticles = [];
+    this.birds = [];
+    this.butterflies = [];
+    if (this.motes) {
+      this.motes.points.geometry.dispose();
+      (this.motes.points.material as THREE.Material).dispose();
+      this.motes = null;
+    }
+    disposeGroupGeometries(this.atmosphereGroup);
+    this.atmosphereGroup.clear();
+  }
+
+  private buildVillageAtmosphere(chimneys: THREE.Vector3[], seed: number): void {
+    const rng = createSeededRng(seed ^ 0x13579bdf);
+    const R = (a: number, b: number) => a + (b - a) * rng();
+    const pick = <T,>(arr: T[]): T => arr[(rng() * arr.length) | 0];
+
+    // Soft rising chimney smoke puffs
+    for (const cp of chimneys) {
+      for (let i = 0; i < 18; i++) {
+        const sp = new THREE.Sprite(
+          new THREE.SpriteMaterial({
+            map: this.kit.smokeTex,
+            color: "#f3f0ea",
+            transparent: true,
+            depthWrite: false,
+            opacity: 0,
+          }),
+        );
+        this.smokeParticles.push({
+          sprite: sp,
+          origin: cp.clone(),
+          phase: i / 18,
+          seed: R(0, 9),
+        });
+        this.atmosphereGroup.add(sp);
+      }
+    }
+
+    // Sunlit floating motes around village lane
+    {
+      const N = 200;
+      const base = new Float32Array(N * 3);
+      for (let i = 0; i < N; i++) {
+        const tx = this.villageFocusThree.x + R(-32, 32);
+        const tz = this.villageFocusThree.z + R(-48, 48);
+        const gy = this.sampleThreeGroundY(tx, tz) ?? this.villageFocusThree.y;
+        base.set([tx, gy + R(0.6, 5.8), tz], i * 3);
+      }
+      const g = new THREE.BufferGeometry();
+      g.setAttribute("position", new THREE.BufferAttribute(base.slice(), 3));
+      const pts = new THREE.Points(
+        g,
+        new THREE.PointsMaterial({
+          size: 0.065,
+          map: this.kit.moteTex,
+          transparent: true,
+          depthWrite: false,
+          blending: THREE.AdditiveBlending,
+          color: "#fff2a8",
+        }),
+      );
+      this.motes = { points: pts, basePositions: base };
+      this.atmosphereGroup.add(pts);
+    }
+
+    // Circling bird silhouettes overhead
+    {
+      const birdMat = new THREE.MeshBasicMaterial({ color: "#3a414d", side: THREE.DoubleSide });
+      const makeWing = (side: number) => {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute(
+          "position",
+          new THREE.Float32BufferAttribute([0, 0, -0.12, 0, 0, 0.15, side * 0.8, 0, 0.02], 3),
+        );
+        return new THREE.Mesh(g, birdMat);
+      };
+      for (let i = 0; i < 6; i++) {
+        const grp = new THREE.Group();
+        const L = makeWing(-1);
+        const Rw = makeWing(1);
+        const body = new THREE.Mesh(new THREE.SphereGeometry(0.07, 6, 4).scale(1, 0.8, 2.4), birdMat);
+        grp.add(L, Rw, body);
+        grp.scale.setScalar(1.75);
+        this.birds.push({
+          group: grp,
+          leftWing: L,
+          rightWing: Rw,
+          phase: R(0, 6.28),
+          radius: R(14, 28),
+          speed: R(0.15, 0.25),
+          heightOffset: R(-2, 5),
+        });
+        this.atmosphereGroup.add(grp);
+      }
+    }
+
+    // Fluttering butterflies above village flowers
+    for (let i = 0; i < 8; i++) {
+      const bMat = new THREE.MeshBasicMaterial({
+        color: pick(["#fff8e6", "#f7e27a", "#ffffff", "#cfe6ff", "#f9c46b"]),
+        side: THREE.DoubleSide,
+      });
+      const grp = new THREE.Group();
+      const w1 = new THREE.Mesh(
+        new THREE.CircleGeometry(0.075, 8).translate(0.075, 0, 0).rotateX(-Math.PI / 2),
+        bMat,
+      );
+      const w2 = new THREE.Mesh(
+        new THREE.CircleGeometry(0.075, 8).translate(-0.075, 0, 0).rotateX(-Math.PI / 2),
+        bMat,
+      );
+      grp.add(w1, w2);
+      this.butterflies.push({
+        group: grp,
+        w1,
+        w2,
+        phase: R(0, 6.28),
+        cx: this.villageFocusThree.x + R(-18, 18),
+        cz: this.villageFocusThree.z + R(-28, 28),
+      });
+      this.atmosphereGroup.add(grp);
     }
   }
 
   setSunTime(timeOfDayHours: number, seasonProgress: number): void {
-    const dayFrac = THREE.MathUtils.clamp((timeOfDayHours - 5.0) / 14.0, 0.02, 0.98);
-    const sunAz = Math.PI * dayFrac; // Morning East (+x) -> Noon -> Evening West (-x)
-    const peakAlt = 1.18 + 0.18 * Math.sin(seasonProgress * Math.PI * 2.0);
-    const alt = Math.max(0.12, Math.sin(dayFrac * Math.PI) * peakAlt);
+    this.sunTimeHours = timeOfDayHours;
+    this.seasonProgress = seasonProgress;
+    this.applySunPosition();
+  }
 
-    const sx = Math.cos(sunAz) * Math.cos(alt);
-    const sy = -0.28 * Math.cos(alt);
-    const sz = Math.sin(alt);
-    this.sunLight.position.set(sx * 500, sy * 500, sz * 500);
+  private applySunPosition(): void {
+    const dayFrac = THREE.MathUtils.clamp((this.sunTimeHours - 5.0) / 14.0, 0.04, 0.96);
+    const sunAz = Math.PI * (0.15 + 0.72 * dayFrac);
+    const peakAlt = 1.05 + 0.14 * Math.sin(this.seasonProgress * Math.PI * 2.0);
+    const alt = Math.max(0.22, Math.sin(dayFrac * Math.PI) * peakAlt);
 
-    const noonProximity = 1.0 - THREE.MathUtils.clamp(Math.abs(timeOfDayHours - 12.0) / 6.5, 0, 1);
-    const skyColor = new THREE.Color().setRGB(
-      0.34 + 0.22 * (1 - noonProximity),
-      0.52 + 0.16 * noonProximity,
-      0.66 + 0.20 * noonProximity - 0.16 * (1 - noonProximity),
+    const dir = new THREE.Vector3(
+      -Math.cos(sunAz) * Math.cos(alt),
+      Math.sin(alt),
+      Math.sin(sunAz) * Math.cos(alt) * 0.75 + 0.35,
+    ).normalize();
+    this.kit.uSunDir.value.copy(dir);
+
+    this.sunLight.target.position.copy(this.villageFocusThree);
+    this.sunLight.position.copy(this.villageFocusThree).addScaledVector(dir, 95);
+    this.sunLight.target.updateMatrixWorld();
+
+    const noonProximity = 1.0 - THREE.MathUtils.clamp(Math.abs(this.sunTimeHours - 11.5) / 6.8, 0, 1);
+    const skyTop = new THREE.Color().setRGB(
+      0.12 + 0.14 * (1 - noonProximity),
+      0.42 + 0.05 * noonProximity,
+      0.74 + 0.08 * noonProximity,
+      THREE.SRGBColorSpace,
+    );
+    const skyMid = new THREE.Color().setRGB(
+      0.37 + 0.22 * (1 - noonProximity),
+      0.64 + 0.04 * noonProximity,
+      0.86 + 0.05 * noonProximity,
+      THREE.SRGBColorSpace,
+    );
+    const skyHor = new THREE.Color().setRGB(
+      0.81 + 0.12 * (1 - noonProximity),
+      0.88 + 0.03 * noonProximity,
+      0.93 - 0.1 * (1 - noonProximity),
       THREE.SRGBColorSpace,
     );
     const sunColor = new THREE.Color().setRGB(
       1.0,
-      0.82 + 0.16 * noonProximity,
-      0.64 + 0.32 * noonProximity,
+      0.84 + 0.08 * noonProximity,
+      0.66 + 0.12 * noonProximity,
       THREE.SRGBColorSpace,
     );
 
-    this.scene.background = skyColor;
-    this.fog.color.copy(skyColor);
-    this.hemiLight.color.copy(skyColor);
+    this.skyDome.material.uniforms.top.value.copy(skyTop);
+    this.skyDome.material.uniforms.mid.value.copy(skyMid);
+    this.skyDome.material.uniforms.hor.value.copy(skyHor);
+    this.kit.materials.water.uniforms.uSkyTop.value.copy(skyTop);
+    this.kit.materials.water.uniforms.uSkyMid.value.copy(skyMid);
+    this.kit.materials.water.uniforms.uSkyHor.value.copy(skyHor);
+    this.kit.materials.water.uniforms.uFogColor.value.copy(skyHor);
+
+    this.scene.background = skyHor;
+    this.fog.color.copy(skyHor);
+    this.hemiLight.color.copy(skyHor);
     this.sunLight.color.copy(sunColor);
-    this.sunLight.intensity = 0.85 + 0.7 * noonProximity;
+    this.sunLight.intensity = 2.1 + 1.0 * noonProximity;
   }
 
-  fitToBounds(bounds: AABB3D): void {
+  /** Jump or smoothly tween to a planar world-space CameraPreset3D (Walking eye-level, From Above, etc.). */
+  applyCameraPreset(preset: CameraPreset3D, animate = true): void {
+    const p1 = worldToThree(preset.position[0], preset.position[1], preset.position[2]);
+    const t1 = worldToThree(preset.target[0], preset.target[1], preset.target[2]);
+    const groundY = this.sampleThreeGroundY(p1.x, p1.z);
+    if (groundY !== null) {
+      // Ensure walking eye height hugs the fine painterly terrain height accurately
+      const minEye = preset.id.startsWith("walking") || preset.id === "village_square" ? 1.75 : 1.0;
+      if (p1.y < groundY + minEye) p1.y = groundY + minEye;
+    }
+
+    if (!animate) {
+      this.tween = null;
+      this.camera.position.copy(p1);
+      this.controls.target.copy(t1);
+      this.controls.update();
+      this.onCameraChange?.();
+      return;
+    }
+
+    this.tween = {
+      t: 0,
+      duration: 1.25,
+      p0: this.camera.position.clone(),
+      t0: this.controls.target.clone(),
+      p1,
+      t1,
+    };
+  }
+
+  fitToBounds(bounds: AABB3D, animate = true): void {
     const cx = 0.5 * (bounds.min[0] + bounds.max[0]);
     const cy = 0.5 * (bounds.min[1] + bounds.max[1]);
     const cz = 0.5 * (bounds.min[2] + bounds.max[2]);
-    const spanX = Math.max(32, bounds.max[0] - bounds.min[0]);
-    const spanY = Math.max(32, bounds.max[1] - bounds.min[1]);
-    const dist = THREE.MathUtils.clamp(0.5 * Math.hypot(spanX, spanY) * 1.65, 60, 4000);
-
-    const az = -Math.PI * 0.62;
-    const el = 0.62;
-    this.controls.target.set(cx, cy, cz);
-    this.camera.position.set(
-      cx + dist * Math.cos(el) * Math.cos(az),
-      cy + dist * Math.cos(el) * Math.sin(az),
-      cz + dist * Math.sin(el),
+    const span = Math.max(48, Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]));
+    this.applyCameraPreset(
+      {
+        id: "fit_bounds",
+        label: "Fit World",
+        position: [cx - span * 0.42, cy - span * 0.55, cz + span * 0.44],
+        target: [cx, cy, cz],
+      },
+      animate,
     );
-    this.camera.updateProjectionMatrix();
-    this.controls.update();
-    this.onCameraChange?.();
   }
 
-  focusOnPoint(target: Vec3, distance = 90): void {
+  focusOnPoint(worldTarget: Vec3, distance = 22): void {
+    const t1 = worldToThree(worldTarget[0], worldTarget[1], worldTarget[2]);
     const offset = this.camera.position.clone().sub(this.controls.target);
-    if (offset.lengthSq() < 1e-3) {
-      offset.set(-1, -1, 0.9);
-    }
+    if (offset.lengthSq() < 1e-3) offset.set(-0.4, 0.35, 1.0);
     offset.normalize().multiplyScalar(distance);
-    this.controls.target.set(target[0], target[1], target[2]);
-    this.camera.position.set(target[0] + offset.x, target[1] + offset.y, target[2] + offset.z);
-    this.controls.update();
-    this.onCameraChange?.();
+    const p1 = t1.clone().add(offset);
+    const gy = this.sampleThreeGroundY(p1.x, p1.z);
+    if (gy !== null && p1.y < gy + 1.4) p1.y = gy + 1.4;
+
+    this.tween = {
+      t: 0,
+      duration: 0.95,
+      p0: this.camera.position.clone(),
+      t0: this.controls.target.clone(),
+      p1,
+      t1,
+    };
   }
 
   pickAtScreenPoint(
@@ -247,8 +865,9 @@ export class ThreeVillageRenderer {
     let bestDistSq = Number.POSITIVE_INFINITY;
 
     for (const p of pickables) {
-      box.min.set(p.bounds.min[0], p.bounds.min[1], p.bounds.min[2]);
-      box.max.set(p.bounds.max[0], p.bounds.max[1], p.bounds.max[2]);
+      // Map planar (wx, wy, wz) AABB into Three.js Y-up (wx, wz, -wy)
+      box.min.set(p.bounds.min[0], p.bounds.min[2], -p.bounds.max[1]);
+      box.max.set(p.bounds.max[0], p.bounds.max[2], -p.bounds.min[1]);
       const res = raycaster.ray.intersectBox(box, hitPt);
       if (res) {
         const dSq = raycaster.ray.origin.distanceToSquared(hitPt);
@@ -270,7 +889,7 @@ export class ThreeVillageRenderer {
     const v = new THREE.Vector3();
     const out: Array<{ entity: PickableEntity3D; x: number; y: number; depth: number }> = [];
     for (const p of pickables) {
-      v.set(p.labelAnchor[0], p.labelAnchor[1], p.labelAnchor[2]);
+      v.set(p.labelAnchor[0], p.labelAnchor[2], -p.labelAnchor[1]);
       v.project(this.camera);
       if (v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 1.15 && Math.abs(v.y) <= 1.15) {
         out.push({
@@ -287,19 +906,21 @@ export class ThreeVillageRenderer {
 
   dispose(): void {
     this.disposed = true;
+    window.removeEventListener("keydown", this.onKeyDownBound);
+    window.removeEventListener("keyup", this.onKeyUpBound);
     if (this.rafId !== null) {
       window.cancelAnimationFrame(this.rafId);
       this.rafId = null;
     }
     this.controls.dispose();
-    if (this.opaqueMeshObj) {
-      this.opaqueMeshObj.geometry.dispose();
-    }
-    if (this.waterMeshObj) {
-      this.waterMeshObj.geometry.dispose();
-    }
-    this.opaqueMat.dispose();
-    this.waterMat.dispose();
+    this.clearAtmosphere();
+    disposeGroupGeometries(this.staticWorldGroup);
+    disposeGroupGeometries(this.dynamicWorldGroup);
+    for (const c of this.clouds) c.sprite.material.dispose();
+    this.skyDome.geometry.dispose();
+    this.skyDome.material.dispose();
+    this.kit.dispose();
+    this.composer.dispose();
     this.renderer.dispose();
   }
 }

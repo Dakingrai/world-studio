@@ -736,5 +736,22 @@ describe("M4a Read-Only 3D Scene Builder & Orbit Ray-Picking", () => {
     expect(zLeftEdge).toBeLessThan(19.0);
     expect(Math.abs(zLeftEdge - zRightEdge)).toBeLessThan(1e-3);
     expect(sceneA.sampleTerrainZ(300, 16)).toBeNull(); // unknown cells in chunk (1,0) remain null
+
+    // 5. M4b asset-kit placements, cobbled village lane, and eye-level walking + From Above camera presets
+    expect(sceneA.placedAssets.buildings.length).toBe(2);
+    expect(sceneA.placedAssets.people.length).toBe(2);
+    expect(sceneA.placedAssets.rivers.length).toBe(1);
+    expect(sceneA.placedAssets.paths.length).toBeGreaterThanOrEqual(1);
+    expect(sceneA.cameraPresets[0].id).toBe("walking_village");
+    const walkCamZ = sceneA.cameraPresets[0].position[2];
+    const walkGroundZ =
+      sceneA.sampleTerrainZ(
+        sceneA.cameraPresets[0].position[0],
+        sceneA.cameraPresets[0].position[1],
+      ) ?? 20.0;
+    expect(walkCamZ - walkGroundZ).toBeCloseTo(1.78, 1);
+    const abovePreset = sceneA.cameraPresets.find((p) => p.id === "from_above");
+    expect(abovePreset).toBeDefined();
+    expect(abovePreset!.position[2]).toBeGreaterThan(walkCamZ + 20);
   });
 });

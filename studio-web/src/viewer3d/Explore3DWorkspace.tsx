@@ -110,12 +110,15 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
 
   const [viewportSize, setViewportSize] = useState<{ w: number; h: number }>({ w: 960, h: 600 });
   const [cameraTick, setCameraTick] = useState(0);
-  const [verticalExaggeration, setVerticalExaggeration] = useState(
-    DEFAULT_VIEWER_CONFIG.defaultVerticalExaggeration,
-  );
+  const verticalExaggeration = DEFAULT_VIEWER_CONFIG.defaultVerticalExaggeration;
   const [showMoistureOverlay, setShowMoistureOverlay] = useState(true);
   const [showAmbientFlora, setShowAmbientFlora] = useState(true);
-  const [showLabels, setShowLabels] = useState(true);
+  const [showLabels, setShowLabels] = useState(false);
+  const [painterlyFilter, setPainterlyFilter] = useState(
+    DEFAULT_VIEWER_CONFIG.defaultPainterlyFilter,
+  );
+  const [saturation, setSaturation] = useState(DEFAULT_VIEWER_CONFIG.defaultSaturation);
+  const [activePresetId, setActivePresetId] = useState<string>("walking_village");
   const [timeOfDayHours, setTimeOfDayHours] = useState(10.5);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [explainTrace, setExplainTrace] = useState<ExplainTrace | null>(null);
@@ -256,7 +259,8 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     return () => ro.disconnect();
   }, []);
 
-  // Initialize Three.js renderer once per canvas mount
+  // Initialize Three.js painterly renderer once per canvas mount
+  const initializedCameraRef = useRef<string | null>(null);
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -264,16 +268,18 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
       setWebglError(null);
       const renderer = new ThreeVillageRenderer(canvas, {
         onCameraChange: () => setCameraTick((n) => (n + 1) % 1000000),
+        initialPainterlyFilter: painterlyFilter,
+        initialSaturation: saturation,
       });
       rendererRef.current = renderer;
       if (containerRef.current) {
         const rect = containerRef.current.getBoundingClientRect();
         renderer.setViewportSize(rect.width, rect.height);
       }
-      renderer.fitToBounds(scene.worldBounds);
       return () => {
         renderer.dispose();
         rendererRef.current = null;
+        initializedCameraRef.current = null;
       };
     } catch (err) {
       setWebglError(err instanceof Error ? err.message : String(err));
@@ -282,20 +288,44 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Re-fit camera when switching to a different world
-  const prevWorldIdRef = useRef<string>(world.world_id);
+  // Upload painterly world scene into Three.js and apply default Walking eye-level camera on world load
   useEffect(() => {
-    if (prevWorldIdRef.current !== world.world_id) {
-      prevWorldIdRef.current = world.world_id;
-      rendererRef.current?.fitToBounds(scene.worldBounds);
+    const renderer = rendererRef.current;
+    if (!renderer) return;
+    renderer.setWorldScene(scene, {
+      worldId: world.world_id,
+      chunkSizeM: world.chunk_size_m,
+      activeChunks: effectiveChunks,
+      showMoistureOverlay,
+      showAmbientFlora,
+      verticalExaggeration,
+      prngSeed: effectiveSeed,
+    });
+    if (initializedCameraRef.current !== world.world_id && scene.cameraPresets.length > 0) {
+      initializedCameraRef.current = world.world_id;
+      const defaultWalk = scene.cameraPresets[0];
+      setActivePresetId(defaultWalk.id);
+      renderer.applyCameraPreset(defaultWalk, false);
     }
-  }, [world.world_id, scene.worldBounds]);
-
-  // Upload pure scene meshes into Three.js
-  useEffect(() => {
-    rendererRef.current?.setSceneMeshes(scene.opaqueMesh, scene.waterMesh);
     setCameraTick((n) => n + 1);
-  }, [scene]);
+  }, [
+    scene,
+    world.world_id,
+    world.chunk_size_m,
+    effectiveChunks,
+    showMoistureOverlay,
+    showAmbientFlora,
+    verticalExaggeration,
+    effectiveSeed,
+  ]);
+
+  useEffect(() => {
+    rendererRef.current?.setPainterlyFilter(painterlyFilter);
+  }, [painterlyFilter]);
+
+  useEffect(() => {
+    rendererRef.current?.setSaturation(saturation);
+  }, [saturation]);
 
   // Update sun direction & sky/fog color in Three.js
   const seasonProgress =
@@ -327,17 +357,20 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     setExplainTrace(null);
   };
 
-  // Project crisp 2D HUD labels using Three.js camera projection
+  // Project crisp 2D HUD labels (only for selected entity when 3D Labels is off, keeping painterly view clean)
   const projectedLabels = useMemo(() => {
-    if (!showLabels || !rendererRef.current) return [];
-    const important = scene.pickables.filter(
-      (p) =>
+    if (!rendererRef.current) return [];
+    if (!showLabels && !selectedEntityId) return [];
+    const important = scene.pickables.filter((p) => {
+      if (p.instanceId === selectedEntityId) return true;
+      if (!showLabels) return false;
+      return (
         p.visualKind === "storage" ||
         p.visualKind === "field" ||
         p.visualKind === "school" ||
-        p.visualKind === "house" ||
-        p.instanceId === selectedEntityId,
-    );
+        p.visualKind === "house"
+      );
+    });
     return rendererRef.current.projectAnchors(important, viewportSize.w, viewportSize.h);
     // cameraTick triggers re-projection whenever OrbitControls moves
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -627,44 +660,51 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
             })}
           </div>
 
-          {/* BOTTOM-LEFT CAMERA & LAYER CONTROLS OVERLAY */}
+          {/* BOTTOM-LEFT PAINTERLY CAMERA & STYLE CONTROLS OVERLAY */}
           <div className="viewer3d-toolbar-overlay">
-            <button
-              type="button"
-              data-testid="v3d-reset-camera-btn"
-              onClick={() => rendererRef.current?.fitToBounds(scene.worldBounds)}
-            >
-              Fit World
-            </button>
-            {scene.pickables.some((p) => p.visualKind === "storage") && (
+            {scene.cameraPresets.map((preset) => (
               <button
+                key={preset.id}
                 type="button"
+                className={activePresetId === preset.id ? "primary" : ""}
+                data-testid={`v3d-cam-${preset.id}`}
                 onClick={() => {
-                  const g = scene.pickables.find((p) => p.visualKind === "storage");
-                  if (g) rendererRef.current?.focusOnPoint(g.labelAnchor, 85);
+                  setActivePresetId(preset.id);
+                  rendererRef.current?.applyCameraPreset(preset, true);
                 }}
               >
-                Focus Village
+                {preset.label}
               </button>
-            )}
-            {scene.pickables.some((p) => p.visualKind === "field") && (
-              <button
-                type="button"
-                onClick={() => {
-                  const f = scene.pickables.find((p) => p.visualKind === "field");
-                  if (f) rendererRef.current?.focusOnPoint(f.labelAnchor, 95);
-                }}
-              >
-                Focus Fields
-              </button>
-            )}
+            ))}
+            <label className="v3d-chip-toggle">
+              <input
+                type="checkbox"
+                data-testid="v3d-painterly-filter-toggle"
+                checked={painterlyFilter}
+                onChange={(e) => setPainterlyFilter(e.target.checked)}
+              />
+              <span>Painterly filter</span>
+            </label>
+            <label className="v3d-chip-toggle">
+              <span>Saturation {saturation.toFixed(2)}</span>
+              <input
+                type="range"
+                data-testid="v3d-saturation-slider"
+                min={0.8}
+                max={1.9}
+                step={0.01}
+                value={saturation}
+                onChange={(e) => setSaturation(Number(e.target.value))}
+                style={{ width: 68 }}
+              />
+            </label>
             <label className="v3d-chip-toggle">
               <input
                 type="checkbox"
                 checked={showMoistureOverlay}
                 onChange={(e) => setShowMoistureOverlay(e.target.checked)}
               />
-              <span>Soil Moisture Tint</span>
+              <span>Seasonal Moisture</span>
             </label>
             <label
               className="v3d-chip-toggle"
@@ -686,20 +726,8 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
               />
               <span>3D Labels</span>
             </label>
-            <label className="v3d-chip-toggle">
-              <span>Relief {verticalExaggeration.toFixed(1)}×</span>
-              <input
-                type="range"
-                min={0.5}
-                max={3.0}
-                step={0.1}
-                value={verticalExaggeration}
-                onChange={(e) => setVerticalExaggeration(Number(e.target.value))}
-                style={{ width: 64 }}
-              />
-            </label>
             <span className="muted mono" style={{ fontSize: 11 }}>
-              Drag: Orbit • Right-Drag / Shift+Drag: Pan • Scroll: Zoom
+              WASD / Arrows: Walk • Drag: Orbit • Right-Drag: Pan • Scroll: Zoom
             </span>
           </div>
         </div>
@@ -708,7 +736,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
         <aside className="sidebar sidebar-right viewer3d-sidebar">
           <section className="section-card">
             <h3 className="section-title">
-              3D Scene Summary ({isViewingPast ? "Read-Only Snapshot" : "Live M4a Three.js"})
+              3D Scene Summary ({isViewingPast ? "Read-Only Snapshot" : "Painterly M4b Three.js"})
             </h3>
             <div className="inline-row">
               <span className="muted">Mode</span>
@@ -757,7 +785,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
                   className="v3d-monitor-row"
                   onClick={() => {
                     setSelectedEntityId(p.instanceId);
-                    rendererRef.current?.focusOnPoint(p.labelAnchor, 85);
+                    rendererRef.current?.focusOnPoint(p.labelAnchor, 22);
                   }}
                 >
                   <div className="inline-row">

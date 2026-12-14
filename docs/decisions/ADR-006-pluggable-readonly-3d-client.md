@@ -81,8 +81,8 @@ During M4a review, four world-data boundaries were resolved to guide M4b without
    - `threeRenderer.ts` owns Three.js GPU resources, camera/controls, lighting, shaders, and post-processing.
 2. **Stage M4a — Rough Three.js Viewer *(Completed & Verified)*:**
    - Chunked terrain mesh with unknown-cell holes, river strip, rough primitives, live growth/storage scaling, `OrbitControls`, live clock transport, and read-only `GET /api/worlds/{id}/snapshots/{snap_id}/state` historical viewing.
-3. **Stage M4b — Painterly Style & Coherent Spatial Presentation *(Current Scope)*:**
-   - Polygon + `height_m` building extrusion (with `Point` box fallback), `lives_in` illustrative inhabitant placement with honest inspect provenance, seamless presentation-only riverbed carving, toggleable `Illustrative vegetation — not world state`, Three.js toon shading, Kuwahara post-processing pass, reflective water shader, and painted sky/clouds.
+3. **Stage M4b — Painterly Style & Reusable Village Asset Kit *(Completed & Verified)*:**
+   - Reusable Three.js asset kit (`villageAssetKit.ts` + `painterlyMaterials.ts`) modeled on `reference/style-test-02-painterly-village.html`: hand-painted procedural stone/terracotta/timber/shutter textures, `MeshToonMaterial` 3-band ramp with drifting cloud-shadow & wind-sway patches, `EffectComposer` (`RenderPass -> Kuwahara -> Grade -> OutputPass`), reflective water shader, painted sky dome + drifting puff clouds, instanced swaying grass & wildflowers, client-side cobbled village lane splines derived from building anchors, diegetic granary grain sacks/barrels, and a default walking eye-level camera (`42°` FOV + WASD/Arrow walk + `OrbitControls`) with a `"From Above"` diorama preset.
 
 ---
 

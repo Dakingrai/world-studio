@@ -1,8 +1,8 @@
 /**
  * Pure TypeScript 3D scene builder transforming read-only World Studio API state into
- * vertex/index buffers, pickable entity AABBs, and HUD labels (ADR-006).
+ * structured asset-kit placements, camera presets, vertex/index buffers, and pickable AABBs (ADR-006).
  *
- * Contains ZERO simulation logic and mutates ZERO world state.
+ * Contains ZERO simulation logic, ZERO Three.js imports, and mutates ZERO world state.
  */
 
 import type {
@@ -90,6 +90,113 @@ export interface PickableEntity3D {
   placementNote: string | null;
 }
 
+export interface PlacedBuildingAsset {
+  instanceId: string;
+  name: string;
+  kind: "house" | "school" | "granary";
+  materialKind: "stone" | "wood";
+  x: number;
+  y: number;
+  baseZ: number;
+  widthM: number;
+  depthM: number;
+  wallHeightM: number;
+  roofHeightM: number;
+  /** Unit planar vector [fx, fy] indicating outward direction of the front doorway */
+  frontDir: [number, number];
+  storageRatio: number | null;
+  stockKg: number | null;
+  capacityKg: number | null;
+  seed: number;
+}
+
+export interface PlacedFieldAsset {
+  instanceId: string;
+  name: string;
+  speciesName: string;
+  ccwRing: Array<[number, number]>;
+  cx: number;
+  cy: number;
+  baseZ: number;
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  growthProgress: number;
+  health: number;
+  ripeYieldKg: number;
+  isWetlandPaddy: boolean;
+  seed: number;
+}
+
+export interface PlacedTreeAsset {
+  instanceId: string | null;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  scale: number;
+  style: "broadleaf" | "cypress" | "palm";
+  isAuthoritative: boolean;
+  seed: number;
+}
+
+export interface PlacedPersonAsset {
+  instanceId: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  faceDir: [number, number];
+  ageYears: number;
+  heightScale: number;
+  placementKind: PlacementKind3D;
+  placementNote: string | null;
+  seed: number;
+}
+
+export interface PlacedCartAsset {
+  instanceId: string;
+  name: string;
+  x: number;
+  y: number;
+  z: number;
+  faceDir: [number, number];
+  seed: number;
+}
+
+export interface PlacedRiverAsset {
+  instanceId: string;
+  name: string;
+  points: Vec3[];
+  widthM: number;
+  maxDepthM: number;
+}
+
+export interface PlacedPathSpline {
+  id: string;
+  points: Vec3[];
+  widthM: number;
+}
+
+export interface PlacedSceneAssetSet {
+  buildings: PlacedBuildingAsset[];
+  fields: PlacedFieldAsset[];
+  trees: PlacedTreeAsset[];
+  ambientTrees: PlacedTreeAsset[];
+  people: PlacedPersonAsset[];
+  carts: PlacedCartAsset[];
+  rivers: PlacedRiverAsset[];
+  paths: PlacedPathSpline[];
+}
+
+export interface CameraPreset3D {
+  id: string;
+  label: string;
+  position: Vec3;
+  target: Vec3;
+}
+
 export interface SceneBuildInput {
   chunkSizeM: number;
   activeChunks: Set<string>;
@@ -109,8 +216,13 @@ export interface WorldScene3D {
   opaqueMesh: MeshBatch3D;
   waterMesh: MeshBatch3D;
   worldBounds: AABB3D;
+  villageFocus: Vec3;
+  cameraPresets: CameraPreset3D[];
+  placedAssets: PlacedSceneAssetSet;
   pickables: PickableEntity3D[];
   sampleTerrainZ: (xM: number, yM: number) => number | null;
+  sampleMoisture: (xM: number, yM: number) => number | null;
+  isKnownTerrain: (xM: number, yM: number) => boolean;
   stats: {
     activeChunkCount: number;
     terrainTriangles: number;
@@ -338,6 +450,37 @@ function parseChunkKey(key: string): [number, number] {
   return [Number(sx), Number(sy)];
 }
 
+function stringSeed(id: string): number {
+  let h = 2166136261 >>> 0;
+  for (let i = 0; i < id.length; i++) {
+    h ^= id.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  return h >>> 0;
+}
+
+function isLayerKnownAtWorldPoint(
+  layerState: LayerRenderState | undefined,
+  chunkSizeM: number,
+  xM: number,
+  yM: number,
+): boolean {
+  if (!layerState) return false;
+  const cx = Math.floor(xM / chunkSizeM);
+  const cy = Math.floor(yM / chunkSizeM);
+  const tile = layerState.chunks.get(chunkKey(cx, cy));
+  if (!tile) return false;
+  const n = tile.cellsPerSide;
+  const cellSize = chunkSizeM / n;
+  const col = clamp(Math.floor((xM - cx * chunkSizeM) / cellSize), 0, n - 1);
+  const row = clamp(Math.floor((yM - cy * chunkSizeM) / cellSize), 0, n - 1);
+  return Boolean(tile.valid[row * n + col]);
+}
+
+/**
+ * Seamless cross-chunk bilinear sampler across valid cells (reaches adjacent chunk tiles across
+ * borders so upsampled painterly terrain has zero step-discontinuity at chunk boundaries).
+ */
 function sampleLayerAtWorldPoint(
   layerState: LayerRenderState | undefined,
   chunkSizeM: number,
@@ -347,33 +490,45 @@ function sampleLayerAtWorldPoint(
   if (!layerState) return null;
   const cx = Math.floor(xM / chunkSizeM);
   const cy = Math.floor(yM / chunkSizeM);
-  const tile = layerState.chunks.get(chunkKey(cx, cy));
-  if (!tile) return null;
-  const n = tile.cellsPerSide;
-  const localX = xM - cx * chunkSizeM;
-  const localY = yM - cy * chunkSizeM;
+  const baseTile = layerState.chunks.get(chunkKey(cx, cy));
+  if (!baseTile) return null;
+  const n = baseTile.cellsPerSide;
   const cellSize = chunkSizeM / n;
 
-  // Bilinear sample across known valid cells within chunk (respecting ADR-002 unknown masks)
-  const fx = clamp(localX / cellSize - 0.5, 0, n - 1);
-  const fy = clamp(localY / cellSize - 0.5, 0, n - 1);
-  const c0 = Math.floor(fx);
-  const r0 = Math.floor(fy);
-  const c1 = Math.min(n - 1, c0 + 1);
-  const r1 = Math.min(n - 1, r0 + 1);
-  const tx = fx - c0;
-  const ty = fy - r0;
+  // Enforce strict ADR-002 unknown mask on the containing cell itself
+  const ownCol = clamp(Math.floor((xM - cx * chunkSizeM) / cellSize), 0, n - 1);
+  const ownRow = clamp(Math.floor((yM - cy * chunkSizeM) / cellSize), 0, n - 1);
+  if (!baseTile.valid[ownRow * n + ownCol]) return null;
 
-  const idx00 = r0 * n + c0;
-  const idx10 = r0 * n + c1;
-  const idx01 = r1 * n + c0;
-  const idx11 = r1 * n + c1;
+  const gx = xM / cellSize - 0.5;
+  const gy = yM / cellSize - 0.5;
+  const gx0 = Math.floor(gx);
+  const gy0 = Math.floor(gy);
+  const tx = gx - gx0;
+  const ty = gy - gy0;
+
+  const readGlobalCell = (gc: number, gr: number): number | null => {
+    const tcx = Math.floor(gc / n);
+    const tcy = Math.floor(gr / n);
+    const tile =
+      tcx === cx && tcy === cy ? baseTile : layerState.chunks.get(chunkKey(tcx, tcy));
+    if (!tile || tile.cellsPerSide !== n) return null;
+    const lc = gc - tcx * n;
+    const lr = gr - tcy * n;
+    const idx = lr * n + lc;
+    return tile.valid[idx] ? tile.values[idx] : null;
+  };
+
+  const v00 = readGlobalCell(gx0, gy0);
+  const v10 = readGlobalCell(gx0 + 1, gy0);
+  const v01 = readGlobalCell(gx0, gy0 + 1);
+  const v11 = readGlobalCell(gx0 + 1, gy0 + 1);
 
   const samples: Array<[number, number]> = [];
-  if (tile.valid[idx00]) samples.push([tile.values[idx00], (1 - tx) * (1 - ty)]);
-  if (tile.valid[idx10]) samples.push([tile.values[idx10], tx * (1 - ty)]);
-  if (tile.valid[idx01]) samples.push([tile.values[idx01], (1 - tx) * ty]);
-  if (tile.valid[idx11]) samples.push([tile.values[idx11], tx * ty]);
+  if (v00 !== null) samples.push([v00, (1 - tx) * (1 - ty)]);
+  if (v10 !== null) samples.push([v10, tx * (1 - ty)]);
+  if (v01 !== null) samples.push([v01, (1 - tx) * ty]);
+  if (v11 !== null) samples.push([v11, tx * ty]);
 
   if (samples.length === 0) return null;
   let wSum = 0;
@@ -445,6 +600,24 @@ function pointInRing2D(px: number, py: number, ring: number[][]): boolean {
   return inside;
 }
 
+function closestPointOnSegment2D(
+  px: number,
+  py: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+): [number, number, number] {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  const lenSq = dx * dx + dy * dy;
+  if (lenSq < 1e-9) return [x0, y0, Math.hypot(px - x0, py - y0)];
+  const t = clamp(((px - x0) * dx + (py - y0) * dy) / lenSq, 0, 1);
+  const qx = x0 + t * dx;
+  const qy = y0 + t * dy;
+  return [qx, qy, Math.hypot(px - qx, py - qy)];
+}
+
 function distPointToSegment2D(
   px: number,
   py: number,
@@ -453,12 +626,7 @@ function distPointToSegment2D(
   x1: number,
   y1: number,
 ): number {
-  const dx = x1 - x0;
-  const dy = y1 - y0;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq < 1e-9) return Math.hypot(px - x0, py - y0);
-  const t = clamp(((px - x0) * dx + (py - y0) * dy) / lenSq, 0, 1);
-  return Math.hypot(px - (x0 + t * dx), py - (y0 + t * dy));
+  return closestPointOnSegment2D(px, py, x0, y0, x1, y1)[2];
 }
 
 interface PolygonFootprintInfo {
@@ -543,7 +711,6 @@ function analyzePolygonFootprint(coords: unknown): PolygonFootprintInfo | null {
   }
   const spanU = Math.max(0.5, uMax - uMin);
   const spanV = Math.max(0.5, vMax - vMin);
-  // Only treat polygon orientation as unambiguous when one principal axis is distinctly longer
   const inferredYawRad = spanU > spanV * 1.08 ? bestEdgeAngle : null;
 
   return {
@@ -591,6 +758,16 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   const opaque = new MeshAccumulator();
   const water = new MeshAccumulator();
   const pickables: PickableEntity3D[] = [];
+  const placedAssets: PlacedSceneAssetSet = {
+    buildings: [],
+    fields: [],
+    trees: [],
+    ambientTrees: [],
+    people: [],
+    carts: [],
+    rivers: [],
+    paths: [],
+  };
 
   const elevLayer = input.layers.find((l) => l.layer.layer_id === "elevation");
   const moistLayer = input.layers.find((l) => l.layer.layer_id === "soil_moisture");
@@ -668,6 +845,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     if (z > maxZ) maxZ = z;
   };
 
+  const isKnownTerrain = (xM: number, yM: number): boolean => {
+    if (elevLayer) return isLayerKnownAtWorldPoint(elevLayer, chunkSizeM, xM, yM);
+    const cx = Math.floor(xM / chunkSizeM);
+    const cy = Math.floor(yM / chunkSizeM);
+    return input.activeChunks.has(chunkKey(cx, cy));
+  };
+
   const sampleUnmodifiedTerrainZ = (xM: number, yM: number): number | null => {
     const rawElev = sampleLayerAtWorldPoint(elevLayer, chunkSizeM, xM, yM);
     if (rawElev !== null) return rawElev * vExag;
@@ -684,6 +868,9 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     if (baseZ === null) return null;
     return baseZ - riverDepressionRawM(xM, yM) * vExag;
   };
+
+  const sampleMoisture = (xM: number, yM: number): number | null =>
+    sampleLayerAtWorldPoint(moistLayer, chunkSizeM, xM, yM);
 
   // 1. Build Chunked Terrain Mesh (seamless cross-chunk stitching, riverbed carving & unknown-cell holes)
   let unknownTerrainCellsSkipped = 0;
@@ -799,7 +986,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         vertIndices[idx] = vIdx;
         return vIdx;
       }
-      // Cross-chunk neighbor vertex (c == n or r == n): identical world (wx, wy) => zero seam!
       const carvedE = readPresentedElevationCell(elevTile, cx, cy, c, r, stepM);
       if (carvedE === null) return -1;
       const wx = xOrigin + (c + 0.5) * stepM;
@@ -836,15 +1022,28 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     cy: number;
     radiusM: number;
     ring: Array<[number, number]> | null;
+    isBuilding: boolean;
   }
   const buildingAnchors = new Map<string, SpatialAnchorInfo>();
+  const fieldAnchors: SpatialAnchorInfo[] = [];
   const exclusionZones: SpatialAnchorInfo[] = [];
 
   for (const inst of input.instances) {
     if (inst.is_singleton || !inst.geometry) continue;
     const arch = archByKey.get(`${inst.archetype_id}@${inst.archetype_version}`);
+    const defn =
+      inst.definition_id && inst.definition_version
+        ? defByKey.get(`${inst.definition_id}@${inst.definition_version}`)
+        : undefined;
     const roles = new Set(arch?.spec.roles ?? []);
     if (roles.has("surface_water") || roles.has("inhabitant")) continue;
+
+    const powerVal = getFieldBySemantic(arch, inst, defn, "power_source");
+    const isEquip =
+      powerVal !== undefined ||
+      inst.archetype_id.includes("cart") ||
+      inst.archetype_id.includes("tool");
+    const isBuilding = !roles.has("habitat_species") && !isEquip;
 
     if (inst.geometry.geometry_type === "Polygon") {
       const poly = analyzePolygonFootprint(inst.geometry.coordinates);
@@ -856,11 +1055,11 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           cy: poly.cy,
           radiusM: poly.radiusM,
           ring: poly.ccwRing,
+          isBuilding,
         };
         exclusionZones.push(info);
-        if (!roles.has("habitat_species")) {
-          buildingAnchors.set(inst.instance_id, info);
-        }
+        if (isBuilding) buildingAnchors.set(inst.instance_id, info);
+        else if (roles.has("habitat_species")) fieldAnchors.push(info);
       }
     } else if (inst.geometry.geometry_type === "Point") {
       const [px, py] = inst.geometry.coordinates as [number, number];
@@ -869,15 +1068,232 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         name: inst.name,
         cx: px,
         cy: py,
-        radiusM: roles.has("habitat_species") ? cfg.plants.wildTreeCrownRadiusM : 5.0,
+        radiusM: roles.has("habitat_species") ? cfg.plants.wildTreeCrownRadiusM : isEquip ? 2.0 : 5.2,
         ring: null,
+        isBuilding,
       };
       exclusionZones.push(info);
-      if (!roles.has("habitat_species")) {
-        buildingAnchors.set(inst.instance_id, info);
+      if (isBuilding) buildingAnchors.set(inst.instance_id, info);
+    }
+  }
+
+  // Build deterministic client-side cobbled village path splines connecting settlement buildings
+  const bList = [...buildingAnchors.values()];
+  let spineOriginX = chunkSizeM * 0.3;
+  let spineOriginY = chunkSizeM * 0.35;
+  let spineDirX = 0.0;
+  let spineDirY = 1.0;
+
+  if (bList.length >= 1) {
+    let mx = 0;
+    let my = 0;
+    for (const b of bList) {
+      mx += b.cx;
+      my += b.cy;
+    }
+    mx /= bList.length;
+    my /= bList.length;
+    spineOriginX = mx;
+    spineOriginY = my;
+
+    if (bList.length >= 2) {
+      let cxx = 0;
+      let cxy = 0;
+      let cyy = 0;
+      for (const b of bList) {
+        const dx = b.cx - mx;
+        const dy = b.cy - my;
+        cxx += dx * dx;
+        cxy += dx * dy;
+        cyy += dy * dy;
+      }
+      const trace = cxx + cyy;
+      const det = cxx * cyy - cxy * cxy;
+      const lambda1 = 0.5 * trace + Math.sqrt(Math.max(0, 0.25 * trace * trace - det));
+      let ux = cxy;
+      let uy = lambda1 - cxx;
+      if (Math.hypot(ux, uy) < 1e-5) {
+        ux = cxx >= cyy ? 1.0 : 0.0;
+        uy = cxx >= cyy ? 0.0 : 1.0;
+      } else {
+        const l = Math.hypot(ux, uy);
+        ux /= l;
+        uy /= l;
+      }
+      // Prefer canonical northward (+Y) or eastward (+X) path progression
+      if (uy < -0.15 || (Math.abs(uy) <= 0.15 && ux < 0)) {
+        ux = -ux;
+        uy = -uy;
+      }
+      spineDirX = ux;
+      spineDirY = uy;
+
+      const perpX = -spineDirY;
+      const perpY = spineDirX;
+      const projected = bList
+        .map((b) => ({
+          b,
+          s: (b.cx - mx) * spineDirX + (b.cy - my) * spineDirY,
+          t: (b.cx - mx) * perpX + (b.cy - my) * perpY,
+        }))
+        .sort((a, b) => a.s - b.s);
+
+      // Cluster buildings within 18m along spine into street stations
+      const stations: Array<typeof projected> = [];
+      for (const item of projected) {
+        const last = stations[stations.length - 1];
+        if (!last || item.s - last[last.length - 1].s > 18.0) {
+          stations.push([item]);
+        } else {
+          last.push(item);
+        }
+      }
+
+      const rawSpine2D: Array<[number, number]> = [];
+      const firstS = stations[0][0].s;
+      // Entry tail 24m before first building station with gentle organic curve
+      rawSpine2D.push([
+        mx + (firstS - 24.0) * spineDirX - 1.6 * perpX,
+        my + (firstS - 24.0) * spineDirY - 1.6 * perpY,
+      ]);
+      rawSpine2D.push([
+        mx + (firstS - 11.0) * spineDirX + 0.9 * perpX,
+        my + (firstS - 11.0) * spineDirY + 0.9 * perpY,
+      ]);
+
+      for (let si = 0; si < stations.length; si++) {
+        const grp = stations[si];
+        const meanS = grp.reduce((acc, g) => acc + g.s, 0) / grp.length;
+        let targetT = 0.0;
+        let targetS = meanS;
+        if (grp.length >= 2) {
+          targetT = grp.reduce((acc, g) => acc + g.t, 0) / grp.length;
+        } else {
+          const only = grp[0];
+          if (si === stations.length - 1 && stations.length >= 2) {
+            // Stop right in front of the terminal landmark (e.g. schoolhouse steps)
+            targetT = only.t;
+            targetS = only.s - (only.b.radiusM + 3.2);
+          } else {
+            // Pass alongside single building toward spine centerline rather than through walls
+            const signToCenter = only.t >= 0 ? -1 : 1;
+            targetT = only.t + signToCenter * (only.b.radiusM + 4.2);
+          }
+        }
+        const meander = (si % 2 === 0 ? 1 : -1) * 1.1;
+        rawSpine2D.push([
+          mx + targetS * spineDirX + (targetT + meander) * perpX,
+          my + targetS * spineDirY + (targetT + meander) * perpY,
+        ]);
+      }
+
+      // Push any waypoint that lands inside a building footprint out to its street-facing margin
+      const pushOutOfBuildings = (wx: number, wy: number): [number, number] => {
+        let px = wx;
+        let py = wy;
+        for (const b of bList) {
+          const dx = px - b.cx;
+          const dy = py - b.cy;
+          const dist = Math.hypot(dx, dy);
+          const minClear = b.radiusM + 2.4;
+          if (dist < minClear) {
+            const nx = dist > 1e-3 ? dx / dist : perpX;
+            const ny = dist > 1e-3 ? dy / dist : perpY;
+            px = b.cx + nx * minClear;
+            py = b.cy + ny * minClear;
+          }
+        }
+        return [px, py];
+      };
+
+      const spinePts3D: Vec3[] = rawSpine2D.map(([wx, wy]) => {
+        const [cx2, cy2] = pushOutOfBuildings(wx, wy);
+        return [cx2, cy2, sampleTerrainZ(cx2, cy2) ?? 0];
+      });
+      placedAssets.paths.push({
+        id: "village_main_lane",
+        points: spinePts3D,
+        widthM: 2.5,
+      });
+
+      // Optional field/river spur path from mid-village toward nearest floodplain field
+      const nearField = fieldAnchors
+        .filter((f) => Math.hypot(f.cx - mx, f.cy - my) < 95.0)
+        .sort((a, b) => Math.hypot(a.cx - mx, a.cy - my) - Math.hypot(b.cx - mx, b.cy - my))[0];
+      if (nearField && spinePts3D.length >= 3) {
+        const midPt = spinePts3D[Math.min(2, spinePts3D.length - 1)];
+        const dx = nearField.cx - midPt[0];
+        const dy = nearField.cy - midPt[1];
+        const len = Math.hypot(dx, dy);
+        if (len > nearField.radiusM + 8.0) {
+          const endDist = len - (nearField.radiusM + 2.5);
+          const ex2 = midPt[0] + (dx / len) * endDist;
+          const ey2 = midPt[1] + (dy / len) * endDist;
+          const mx2 = 0.5 * (midPt[0] + ex2) - (dy / len) * 2.2;
+          const my2 = 0.5 * (midPt[1] + ey2) + (dx / len) * 2.2;
+          const [cmx, cmy] = pushOutOfBuildings(mx2, my2);
+          placedAssets.paths.push({
+            id: "village_field_spur",
+            points: [
+              [midPt[0], midPt[1], midPt[2]],
+              [cmx, cmy, sampleTerrainZ(cmx, cmy) ?? 0],
+              [ex2, ey2, sampleTerrainZ(ex2, ey2) ?? 0],
+            ],
+            widthM: 1.7,
+          });
+        }
       }
     }
   }
+
+  const mainLanePts = placedAssets.paths[0]?.points ?? [];
+  const resolveStreetFacingDir = (bx: number, by: number, fallbackYawRad: number): [number, number] => {
+    if (mainLanePts.length >= 2) {
+      let bestDist = Number.POSITIVE_INFINITY;
+      let bestQx = bx + Math.cos(fallbackYawRad);
+      let bestQy = by + Math.sin(fallbackYawRad);
+      for (let i = 0; i < mainLanePts.length - 1; i++) {
+        const [qx, qy, d] = closestPointOnSegment2D(
+          bx,
+          by,
+          mainLanePts[i][0],
+          mainLanePts[i][1],
+          mainLanePts[i + 1][0],
+          mainLanePts[i + 1][1],
+        );
+        if (d < bestDist) {
+          bestDist = d;
+          bestQx = qx;
+          bestQy = qy;
+        }
+      }
+      const dx = bestQx - bx;
+      const dy = bestQy - by;
+      const len = Math.hypot(dx, dy);
+      if (len > 0.5) {
+        // Snap cleanly to the building's nearest cardinal/orthogonal wall normal if axis-aligned
+        const cardinals: Array<[number, number]> = [
+          [1, 0],
+          [-1, 0],
+          [0, 1],
+          [0, -1],
+        ];
+        const ux = dx / len;
+        const uy = dy / len;
+        let bestCard = cardinals[0];
+        let bestDot = -2;
+        for (const c of cardinals) {
+          const dot = ux * c[0] + uy * c[1];
+          if (dot > bestDot) {
+            bestDot = dot;
+            bestCard = c;
+          }
+        }
+        return bestDot > 0.82 ? bestCard : [ux, uy];
+      }
+    }
+    return [Math.cos(fallbackYawRad), Math.sin(fallbackYawRad)];
+  };
 
   // Pre-resolve direct or 1-hop (member_of -> lives_in) dwellings for inhabitants without authored Points
   const activeRels = (input.relationships ?? []).filter(
@@ -919,7 +1335,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     return null;
   };
 
-  // Group dwelling-placed and fallback-placed inhabitants deterministically by sorted instance_id
   const dwellingResidents = new Map<string, string[]>();
   const fallbackResidents: string[] = [];
   for (const inst of input.instances) {
@@ -938,25 +1353,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   for (const list of dwellingResidents.values()) list.sort();
   fallbackResidents.sort();
 
-  // Compute deterministic fallback anchor from existing buildings or active chunk center
-  let fallbackAnchorX = chunkSizeM * 0.5;
-  let fallbackAnchorY = chunkSizeM * 0.5;
-  if (buildingAnchors.size > 0) {
-    let sx = 0;
-    let sy = 0;
-    for (const b of buildingAnchors.values()) {
-      sx += b.cx;
-      sy += b.cy;
-    }
-    fallbackAnchorX = sx / buildingAnchors.size;
-    fallbackAnchorY = sy / buildingAnchors.size;
-  } else if (sortedChunks.length > 0) {
+  let fallbackAnchorX = spineOriginX;
+  let fallbackAnchorY = spineOriginY;
+  if (bList.length === 0 && sortedChunks.length > 0) {
     const [fcx, fcy] = parseChunkKey(sortedChunks[0]);
     fallbackAnchorX = (fcx + 0.5) * chunkSizeM;
     fallbackAnchorY = (fcy + 0.5) * chunkSizeM;
   }
 
-  // Pre-count co-located authored Point instances so overlapping authored points stay distinct
   const pointClusters = new Map<string, string[]>();
   for (const inst of input.instances) {
     if (inst.is_singleton || !inst.geometry || inst.geometry.geometry_type !== "Point") continue;
@@ -968,7 +1372,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   }
   for (const list of pointClusters.values()) list.sort();
 
-  // 2. Build 3D Shapes for Entities
+  // Map building ID -> street-facing direction so villagers gather in front of their dwelling door
+  const buildingFrontDirs = new Map<string, [number, number]>();
+  for (const b of bList) {
+    buildingFrontDirs.set(b.instanceId, resolveStreetFacingDir(b.cx, b.cy, -Math.PI * 0.5));
+  }
+
+  // 2. Build 3D Shapes & Structured Asset Placements for World Entities
   for (const inst of input.instances) {
     if (inst.is_singleton) continue;
     const arch = archByKey.get(`${inst.archetype_id}@${inst.archetype_version}`);
@@ -977,11 +1387,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         ? defByKey.get(`${inst.definition_id}@${inst.definition_version}`)
         : undefined;
     const roles = new Set(arch?.spec.roles ?? []);
+    const entSeed = (stringSeed(inst.instance_id) ^ (prngSeed >>> 0)) >>> 0;
 
-    // --- D1. INHABITANTS (authored Point OR illustrative dwelling/fallback placement) ---
+    // --- D1. INHABITANTS ---
     if (roles.has("inhabitant")) {
       let ix = 0;
       let iy = 0;
+      let faceDir: [number, number] = [0, -1];
       let placementKind: PlacementKind3D = "authored";
       let placementNote: string | null = "Authored world coordinates";
 
@@ -1000,20 +1412,28 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
             iy += r * Math.sin(theta);
           }
         }
+        faceDir = resolveStreetFacingDir(ix, iy, -Math.PI * 0.5);
       } else if (!inst.geometry) {
         const dwelling = resolveInhabitantDwelling(inst.instance_id);
         if (dwelling) {
           const peers = dwellingResidents.get(dwelling.instanceId) ?? [inst.instance_id];
           const idx = Math.max(0, peers.indexOf(inst.instance_id));
           const count = Math.max(1, peers.length);
-          const ringR = dwelling.radiusM + cfg.inhabitants.dwellingClearanceM;
-          // Deterministic courtyard arc in front of (-Y/+X side of) the household dwelling
-          const baseAngle = -Math.PI * 0.65;
-          const arcSpan = Math.min(Math.PI * 0.9, Math.max(0.45, (count - 1) * 0.34));
-          const angle =
-            count === 1 ? -Math.PI * 0.35 : baseAngle + (idx / (count - 1)) * arcSpan;
-          ix = dwelling.cx + ringR * Math.cos(angle);
-          iy = dwelling.cy + ringR * Math.sin(angle);
+          const fDir = buildingFrontDirs.get(dwelling.instanceId) ?? [1, 0];
+          const latDir: [number, number] = [-fDir[1], fDir[0]];
+          // Sit close to the cottage doorstep/garden edge (clear of the central cobbled street)
+          const wallHalfDepth = Math.max(2.6, dwelling.radiusM * 0.62);
+          const forwardDist = wallHalfDepth + 1.45 + (idx % 2) * 0.85;
+          const latSpan = Math.min(6.4, Math.max(1.8, (count - 1) * 2.1));
+          const latOffset =
+            count === 1 ? 1.1 : -0.5 * latSpan + (idx / (count - 1)) * latSpan;
+          ix = dwelling.cx + fDir[0] * forwardDist + latDir[0] * latOffset;
+          iy = dwelling.cy + fDir[1] * forwardDist + latDir[1] * latOffset;
+          // Angle toward the street & approaching lane (-spineDir) so faces, hats & baskets are visible
+          const towardStreetX = fDir[0] * 0.62 - spineDirX * 0.65 + (idx % 2 === 0 ? 0.25 : -0.25) * latDir[0];
+          const towardStreetY = fDir[1] * 0.62 - spineDirY * 0.65 + (idx % 2 === 0 ? 0.25 : -0.25) * latDir[1];
+          const fLen = Math.max(1e-4, Math.hypot(towardStreetX, towardStreetY));
+          faceDir = [towardStreetX / fLen, towardStreetY / fLen];
           placementKind = "illustrative_dwelling";
           placementNote = `Illustrative placement near ${dwelling.name} — not evidence of current physical location`;
         } else {
@@ -1033,18 +1453,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       const iz = sampleTerrainZ(ix, iy) ?? 0;
       const rawAge = getFieldBySemantic(arch, inst, defn, "inhabitant_age");
       const ageYr = typeof rawAge === "number" ? Math.max(0, rawAge) : 25.0;
-      const ageFactor = clamp(ageYr / cfg.inhabitants.adultScaleAgeYr, 0.35, 1.0);
+      const ageFactor = clamp(ageYr / cfg.inhabitants.adultScaleAgeYr, 0.48, 1.0);
       const totalH =
         cfg.inhabitants.minHeightM +
         ageFactor * (cfg.inhabitants.maxHeightM - cfg.inhabitants.minHeightM);
       const bodyH = totalH * 0.72;
       const headS = totalH * 0.26;
 
-      let hash = 0;
-      for (let i = 0; i < inst.instance_id.length; i++) {
-        hash = (hash * 31 + inst.instance_id.charCodeAt(i)) | 0;
-      }
-      const huePick = Math.abs(hash) % 4;
+      const huePick = entSeed % 4;
       const tunics: RGBA[] = [
         [0.76, 0.42, 0.26, 1.0],
         [0.29, 0.53, 0.66, 1.0],
@@ -1055,16 +1471,30 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       opaque.pushBox(ix, iy, iz + bodyH + 0.03, headS, headS, headS, [0.84, 0.67, 0.52, 1.0]);
       expandBounds(ix, iy, iz + totalH);
 
+      placedAssets.people.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        x: ix,
+        y: iy,
+        z: iz,
+        faceDir,
+        ageYears: ageYr,
+        heightScale: totalH / 1.78,
+        placementKind,
+        placementNote,
+        seed: entSeed,
+      });
+
       pickables.push({
         instanceId: inst.instance_id,
         name: inst.name,
         archetypeId: inst.archetype_id,
         visualKind: "inhabitant",
         bounds: {
-          min: [ix - 0.5, iy - 0.5, iz],
-          max: [ix + 0.5, iy + 0.5, iz + totalH + 0.2],
+          min: [ix - 0.55, iy - 0.55, iz],
+          max: [ix + 0.55, iy + 0.55, iz + totalH + 0.25],
         },
-        labelAnchor: [ix, iy, iz + totalH + 0.6],
+        labelAnchor: [ix, iy, iz + totalH + 0.55],
         subtitle: `Age ${ageYr.toFixed(1)} yr`,
         storageRatio: null,
         growthProgress: null,
@@ -1091,7 +1521,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           const [x0, y0] = pts[i];
           const [x1, y1] = pts[i + 1];
           const segLen = Math.hypot(x1 - x0, y1 - y0);
-          const steps = Math.max(1, Math.ceil(segLen / 6.0));
+          const steps = Math.max(1, Math.ceil(segLen / 5.0));
           for (let s = 0; s < steps; s++) {
             const t = s / steps;
             dense.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]);
@@ -1103,9 +1533,17 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           const uncarvedZ = sampleUnmodifiedTerrainZ(wx, wy);
           if (uncarvedZ === null) return cfg.riverSurfaceOffsetM;
           if (!elevLayer) return uncarvedZ + cfg.riverSurfaceOffsetM;
-          // Sit water surface inside the depressed channel (~34% below uncarved bank level, well above carved bed)
           return uncarvedZ - maxDepthM * 0.34 * vExag;
         };
+
+        const centerline3D: Vec3[] = dense.map(([wx, wy]) => [wx, wy, waterZAt(wx, wy)]);
+        placedAssets.rivers.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          points: centerline3D,
+          widthM,
+          maxDepthM,
+        });
 
         let rMinX = Number.POSITIVE_INFINITY;
         let rMinY = Number.POSITIVE_INFINITY;
@@ -1124,8 +1562,8 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           const nx = -dy / len;
           const ny = dx / len;
 
-          const za = waterZAt(ax, ay);
-          const zb = waterZAt(bx, by);
+          const za = centerline3D[i][2];
+          const zb = centerline3D[i + 1][2];
 
           const p0: Vec3 = [ax - nx * halfW, ay - ny * halfW, za];
           const p1: Vec3 = [ax + nx * halfW, ay + ny * halfW, za];
@@ -1144,15 +1582,14 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         }
 
         if (Number.isFinite(rMinX)) {
-          const mid = dense[Math.floor(dense.length / 2)];
-          const midZ = waterZAt(mid[0], mid[1]) + 1.5;
+          const mid = centerline3D[Math.floor(centerline3D.length / 2)];
           pickables.push({
             instanceId: inst.instance_id,
             name: inst.name,
             archetypeId: inst.archetype_id,
             visualKind: "river",
             bounds: { min: [rMinX, rMinY, rMinZ], max: [rMaxX, rMaxY, rMaxZ] },
-            labelAnchor: [mid[0], mid[1], midZ],
+            labelAnchor: [mid[0], mid[1], mid[2] + 1.5],
             subtitle: `River (${widthM.toFixed(1)} m wide)`,
             storageRatio: null,
             growthProgress: null,
@@ -1164,7 +1601,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       }
     }
 
-    // --- B. CULTIVATED FIELDS & WILD PLANTS (Unified habitat_species) ---
+    // --- B. CULTIVATED FIELDS & WILD PLANTS ---
     if (roles.has("habitat_species")) {
       const rawProg = getFieldBySemantic(arch, inst, defn, "crop_growth_progress");
       const rawHealth = getFieldBySemantic(arch, inst, defn, "crop_health");
@@ -1174,21 +1611,16 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       const yieldKg = typeof rawYield === "number" ? Math.max(0, rawYield) : 0.0;
 
       if (inst.geometry.geometry_type === "Polygon") {
-        const rings = inst.geometry.coordinates as number[][][];
-        const outer = rings[0] ?? [];
-        if (outer.length >= 3) {
-          let bx0 = Number.POSITIVE_INFINITY;
-          let by0 = Number.POSITIVE_INFINITY;
-          let bx1 = Number.NEGATIVE_INFINITY;
-          let by1 = Number.NEGATIVE_INFINITY;
-          for (const [px, py] of outer) {
-            bx0 = Math.min(bx0, px);
-            by0 = Math.min(by0, py);
-            bx1 = Math.max(bx1, px);
-            by1 = Math.max(by1, py);
-          }
-          const cx = 0.5 * (bx0 + bx1);
-          const cy = 0.5 * (by0 + by1);
+        const poly = analyzePolygonFootprint(inst.geometry.coordinates);
+        if (poly) {
+          const { bx0, by0, bx1, by1, cx, cy } = {
+            bx0: poly.minX,
+            by0: poly.minY,
+            bx1: poly.maxX,
+            by1: poly.maxY,
+            cx: poly.cx,
+            cy: poly.cy,
+          };
           const baseZ = sampleTerrainZ(cx, cy) ?? 0;
 
           const soilColor: RGBA = [0.34, 0.25, 0.17, 1.0];
@@ -1202,7 +1634,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           let maxTopZ = baseZ + 0.5;
           for (let sx = bx0 + spacing * 0.5; sx <= bx1 - spacing * 0.25; sx += spacing) {
             for (let sy = by0 + spacing * 0.5; sy <= by1 - spacing * 0.25; sy += spacing) {
-              if (!pointInRing2D(sx, sy, outer)) continue;
+              if (!pointInRing2D(sx, sy, poly.ccwRing)) continue;
               const sz = sampleTerrainZ(sx, sy) ?? baseZ;
               opaque.pushBox(sx, sy, sz + 0.04, spacing * 0.86, spacing * 0.86, 0.12, soilColor);
               const tuftW = 0.45 + 0.65 * effProg;
@@ -1211,6 +1643,27 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
             }
           }
           expandBounds(bx1, by1, maxTopZ);
+
+          const speciesHint = `${defn?.definition_id ?? ""} ${defn?.name ?? ""} ${inst.name}`.toLowerCase();
+          const isWetlandPaddy = speciesHint.includes("paddy") || speciesHint.includes("rice");
+          placedAssets.fields.push({
+            instanceId: inst.instance_id,
+            name: inst.name,
+            speciesName: defn?.name ?? inst.archetype_id,
+            ccwRing: poly.ccwRing,
+            cx,
+            cy,
+            baseZ,
+            minX: bx0,
+            minY: by0,
+            maxX: bx1,
+            maxY: by1,
+            growthProgress: effProg,
+            health,
+            ripeYieldKg: yieldKg,
+            isWetlandPaddy,
+            seed: entSeed,
+          });
 
           const statusParts = [defn?.name ?? inst.archetype_id];
           if (progress !== null) statusParts.push(`${Math.round(progress * 100)}% grown`);
@@ -1246,6 +1699,19 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         opaque.pushCone(px, py, pz + trunkH * 0.85, crownR, totalH * 0.65, 7, foliageCol);
         expandBounds(px, py, pz + totalH);
 
+        const hint = `${defn?.definition_id ?? ""} ${defn?.name ?? ""} ${inst.name}`.toLowerCase();
+        placedAssets.trees.push({
+          instanceId: inst.instance_id,
+          name: inst.name,
+          x: px,
+          y: py,
+          z: pz,
+          scale: 1.05 * scale,
+          style: hint.includes("palm") ? "palm" : hint.includes("cypress") ? "cypress" : "broadleaf",
+          isAuthoritative: true,
+          seed: entSeed,
+        });
+
         pickables.push({
           instanceId: inst.instance_id,
           name: inst.name,
@@ -1266,7 +1732,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       }
     }
 
-    // Representative (x, y) & optional Polygon footprint info for Storage, Equipment & Buildings
     const polyInfo =
       inst.geometry.geometry_type === "Polygon"
         ? analyzePolygonFootprint(inst.geometry.coordinates)
@@ -1298,7 +1763,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       ey = mid[1];
     }
 
-    // Ground base Z: minimum terrain elevation across polygon corners so sloped walls never float
     let ez = sampleTerrainZ(ex, ey) ?? 0;
     let eaveBaseZ = ez;
     if (polyInfo) {
@@ -1320,7 +1784,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         ? (rawOrientDeg * Math.PI) / 180.0
         : null;
 
-    // --- C. STORAGE STRUCTURES (Polygon or Point + authored height_m + 3D Fill-Level Indicator) ---
+    // --- C. STORAGE STRUCTURES (Granary) ---
     if (roles.has("storage")) {
       const rawStock = getFieldBySemantic(arch, inst, defn, "food_stock_mass");
       const rawCap = getFieldBySemantic(arch, inst, defn, "storage_capacity_mass");
@@ -1337,8 +1801,17 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       const wallH =
         typeof rawHeightM === "number" && rawHeightM > 0 ? rawHeightM : dims.wallHeightM;
       const yawRad = explicitYawRad ?? polyInfo?.inferredYawRad ?? 0.0;
-      const wSpan = polyInfo ? polyInfo.orientedLengthM : dims.widthM;
-      const dSpan = polyInfo ? polyInfo.orientedDepthM : dims.depthM;
+      const frontDir: [number, number] =
+        explicitYawRad !== null
+          ? [Math.cos(explicitYawRad), Math.sin(explicitYawRad)]
+          : buildingFrontDirs.get(inst.instance_id) ?? resolveStreetFacingDir(ex, ey, yawRad);
+
+      const wSpan = polyInfo ? polyInfo.maxX - polyInfo.minX : dims.widthM;
+      const dSpan = polyInfo ? polyInfo.maxY - polyInfo.minY : dims.depthM;
+      // Align local (widthM across front facade, depthM front-to-back) with frontDir
+      const frontAlongX = Math.abs(frontDir[0]) > Math.abs(frontDir[1]);
+      const localW = frontAlongX ? dSpan : wSpan;
+      const localD = frontAlongX ? wSpan : dSpan;
       const eaveZ = eaveBaseZ + wallH;
 
       if (polyInfo) {
@@ -1357,30 +1830,27 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         matStyle.roofColor,
       );
 
-      const gaugeX = (polyInfo ? polyInfo.maxX : ex + wSpan * 0.5) + 1.25;
-      const gaugeY = ey - dSpan * 0.25;
-      const gaugeBaseZ = sampleTerrainZ(gaugeX, gaugeY) ?? ez;
-      opaque.pushBox(gaugeX, gaugeY, gaugeBaseZ, 1.35, 1.35, wallH, [0.20, 0.22, 0.25, 1.0]);
-      const fillCol: RGBA =
-        ratio < 0.15
-          ? [0.86, 0.26, 0.22, 1.0]
-          : ratio < 0.4
-            ? [0.88, 0.66, 0.18, 1.0]
-            : [0.88, 0.75, 0.26, 1.0];
-      if (ratio > 0.005) {
-        opaque.pushBox(
-          gaugeX,
-          gaugeY,
-          gaugeBaseZ + 0.05,
-          1.5,
-          1.5,
-          Math.max(0.18, (wallH - 0.1) * ratio),
-          fillCol,
-        );
-      }
+      placedAssets.buildings.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        kind: "granary",
+        materialKind: matHint.toLowerCase().includes("wood") ? "wood" : "stone",
+        x: ex,
+        y: ey,
+        baseZ: ez,
+        widthM: localW,
+        depthM: localD,
+        wallHeightM: wallH,
+        roofHeightM: dims.roofHeightM,
+        frontDir,
+        storageRatio: ratio,
+        stockKg,
+        capacityKg: capKg,
+        seed: entSeed,
+      });
 
       const topZ = eaveZ + dims.roofHeightM;
-      expandBounds(gaugeX + 1.0, ey + dSpan, topZ);
+      expandBounds(ex + wSpan, ey + dSpan, topZ);
       const sub =
         capKg !== null
           ? `${stockKg.toFixed(0)} / ${capKg.toFixed(0)} kg (${Math.round(ratio * 100)}%)`
@@ -1393,11 +1863,15 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         visualKind: "storage",
         bounds: {
           min: [
-            polyInfo ? polyInfo.minX - 0.5 : ex - wSpan * 0.6,
-            polyInfo ? polyInfo.minY - 0.5 : ey - dSpan * 0.6,
+            polyInfo ? polyInfo.minX - 1.2 : ex - wSpan * 0.65,
+            polyInfo ? polyInfo.minY - 1.2 : ey - dSpan * 0.65,
             ez,
           ],
-          max: [gaugeX + 1.0, polyInfo ? polyInfo.maxY + 0.5 : ey + dSpan * 0.6, topZ],
+          max: [
+            polyInfo ? polyInfo.maxX + 1.2 : ex + wSpan * 0.65,
+            polyInfo ? polyInfo.maxY + 1.2 : ey + dSpan * 0.65,
+            topZ + 0.5,
+          ],
         },
         labelAnchor: [ex, ey, topZ + 1.2],
         subtitle: sub,
@@ -1409,7 +1883,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       continue;
     }
 
-    // --- E. EQUIPMENT / CARTS vs. BUILDINGS ---
+    // --- E. EQUIPMENT / CARTS ---
     const powerVal = getFieldBySemantic(arch, inst, defn, "power_source");
     if (
       powerVal !== undefined ||
@@ -1421,12 +1895,23 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       opaque.pushBox(ex - 0.5, ey + 0.82, ez, 0.75, 0.16, 0.75, cfg.materials.wood.roofColor);
       expandBounds(ex, ey, ez + 1.2);
 
+      const cartDir = resolveStreetFacingDir(ex, ey, 0.25);
+      placedAssets.carts.push({
+        instanceId: inst.instance_id,
+        name: inst.name,
+        x: ex,
+        y: ey,
+        z: ez,
+        faceDir: cartDir,
+        seed: entSeed,
+      });
+
       pickables.push({
         instanceId: inst.instance_id,
         name: inst.name,
         archetypeId: inst.archetype_id,
         visualKind: "equipment",
-        bounds: { min: [ex - 1.3, ey - 1.0, ez], max: [ex + 1.3, ey + 1.0, ez + 1.2] },
+        bounds: { min: [ex - 1.5, ey - 1.2, ez], max: [ex + 1.5, ey + 1.2, ez + 1.4] },
         labelAnchor: [ex, ey, ez + 1.6],
         subtitle: defn?.name ?? String(powerVal ?? "Equipment"),
         storageRatio: null,
@@ -1437,7 +1922,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       continue;
     }
 
-    // Building (Polygon footprint + authored height_m preferred; Point box fallback retained)
+    // --- F. HOUSES & SCHOOLHOUSE ---
     const kindHint = String(
       getPlainField(inst, defn, ["building_kind", "purpose", "function"]) ?? inst.name,
     ).toLowerCase();
@@ -1450,8 +1935,16 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     const wallH =
       typeof rawHeightM === "number" && rawHeightM > 0 ? rawHeightM : dims.wallHeightM;
     const yawRad = explicitYawRad ?? polyInfo?.inferredYawRad ?? 0.0;
-    const wSpan = polyInfo ? polyInfo.orientedLengthM : dims.widthM;
-    const dSpan = polyInfo ? polyInfo.orientedDepthM : dims.depthM;
+    const frontDir: [number, number] =
+      explicitYawRad !== null
+        ? [Math.cos(explicitYawRad), Math.sin(explicitYawRad)]
+        : buildingFrontDirs.get(inst.instance_id) ?? resolveStreetFacingDir(ex, ey, yawRad);
+
+    const wSpan = polyInfo ? polyInfo.maxX - polyInfo.minX : dims.widthM;
+    const dSpan = polyInfo ? polyInfo.maxY - polyInfo.minY : dims.depthM;
+    const frontAlongX = Math.abs(frontDir[0]) > Math.abs(frontDir[1]);
+    const localW = frontAlongX ? dSpan : wSpan;
+    const localD = frontAlongX ? wSpan : dSpan;
     const eaveZ = eaveBaseZ + wallH;
 
     if (polyInfo) {
@@ -1482,8 +1975,29 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         matStyle.trimColor,
       );
     }
-    const topZ = eaveZ + dims.roofHeightM + (isSchool ? 1.1 : 0);
+    const topZ = eaveZ + dims.roofHeightM + (isSchool ? 1.3 : 0);
     expandBounds(ex + wSpan, ey + dSpan, topZ);
+
+    const isWood =
+      matHint.toLowerCase().includes("wood") || matHint.toLowerCase().includes("timber");
+    placedAssets.buildings.push({
+      instanceId: inst.instance_id,
+      name: inst.name,
+      kind: isSchool ? "school" : "house",
+      materialKind: isWood ? "wood" : "stone",
+      x: ex,
+      y: ey,
+      baseZ: ez,
+      widthM: localW,
+      depthM: localD,
+      wallHeightM: wallH,
+      roofHeightM: dims.roofHeightM,
+      frontDir,
+      storageRatio: null,
+      stockKg: null,
+      capacityKg: null,
+      seed: entSeed,
+    });
 
     pickables.push({
       instanceId: inst.instance_id,
@@ -1492,13 +2006,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       visualKind: isSchool ? "school" : "house",
       bounds: {
         min: [
-          polyInfo ? polyInfo.minX - 0.4 : ex - wSpan * 0.55,
-          polyInfo ? polyInfo.minY - 0.4 : ey - dSpan * 0.55,
+          polyInfo ? polyInfo.minX - 0.6 : ex - wSpan * 0.6,
+          polyInfo ? polyInfo.minY - 0.6 : ey - dSpan * 0.6,
           ez,
         ],
         max: [
-          polyInfo ? polyInfo.maxX + 0.4 : ex + wSpan * 0.55,
-          polyInfo ? polyInfo.maxY + 0.4 : ey + dSpan * 0.55,
+          polyInfo ? polyInfo.maxX + 0.6 : ex + wSpan * 0.6,
+          polyInfo ? polyInfo.maxY + 0.6 : ey + dSpan * 0.6,
           topZ,
         ],
       },
@@ -1516,6 +2030,70 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   if (showAmbientFlora && sortedChunks.length > 0) {
     const step = cfg.ambientFlora.gridSpacingM;
     const margin = cfg.ambientFlora.exclusionMarginM;
+
+    // 3a. Deterministic village yard & lane-framing shade trees (broadleaf & cypress around cottages)
+    for (let bi = 0; bi < placedAssets.buildings.length; bi++) {
+      const b = placedAssets.buildings[bi];
+      const fDir = b.frontDir;
+      const latDir: [number, number] = [-fDir[1], fDir[0]];
+      const halfW = b.widthM * 0.5;
+      const halfD = b.depthM * 0.5;
+      const yardSlots: Array<[number, number, "broadleaf" | "cypress", number]> = [
+        [-(halfW + 3.4), halfD * 0.35, "broadleaf", 1.18],
+        [halfW + 3.6, -halfD * 0.55, bi % 2 === 0 ? "cypress" : "broadleaf", 1.08],
+      ];
+      for (let si = 0; si < yardSlots.length; si++) {
+        const [latOff, fwdOff, style, scBase] = yardSlots[si];
+        const wx = b.x + latDir[0] * latOff + fDir[0] * fwdOff;
+        const wy = b.y + latDir[1] * latOff + fDir[1] * fwdOff;
+        if (!isKnownTerrain(wx, wy)) continue;
+        const tz = sampleTerrainZ(wx, wy);
+        if (tz === null) continue;
+
+        let blocked = false;
+        for (const ez of exclusionZones) {
+          if (Math.hypot(wx - ez.cx, wy - ez.cy) < ez.radiusM + 1.35) {
+            blocked = true;
+            break;
+          }
+        }
+        if (blocked) continue;
+        for (const path of placedAssets.paths) {
+          for (let pi = 0; pi < path.points.length - 1; pi++) {
+            if (
+              distPointToSegment2D(
+                wx,
+                wy,
+                path.points[pi][0],
+                path.points[pi][1],
+                path.points[pi + 1][0],
+                path.points[pi + 1][1],
+              ) <
+              path.widthM * 0.5 + 2.2
+            ) {
+              blocked = true;
+              break;
+            }
+          }
+          if (blocked) break;
+        }
+        if (blocked) continue;
+
+        const seed = (b.seed ^ (si * 0x9e3779b9)) >>> 0;
+        placedAssets.ambientTrees.push({
+          instanceId: null,
+          name: "Illustrative Village Shade Tree",
+          x: wx,
+          y: wy,
+          z: tz,
+          scale: scBase,
+          style,
+          isAuthoritative: false,
+          seed,
+        });
+        ambientFloraCount++;
+      }
+    }
     for (const cKey of sortedChunks) {
       const [cx, cy] = parseChunkKey(cKey);
       const elevTile = elevLayer?.chunks.get(cKey);
@@ -1526,12 +2104,11 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
         for (let gx = 0; gx < cellsPerChunk; gx++) {
           const worldGx = cx * cellsPerChunk + gx;
           const worldGy = cy * cellsPerChunk + gy;
-          const jx = (hashUnitFloat(prngSeed, worldGx, worldGy, 11) - 0.5) * 0.72 * step;
-          const jy = (hashUnitFloat(prngSeed, worldGx, worldGy, 23) - 0.5) * 0.72 * step;
+          const jx = (hashUnitFloat(prngSeed, worldGx, worldGy, 11) - 0.5) * 0.74 * step;
+          const jy = (hashUnitFloat(prngSeed, worldGx, worldGy, 23) - 0.5) * 0.74 * step;
           const wx = cx * chunkSizeM + (gx + 0.5) * step + jx;
           const wy = cy * chunkSizeM + (gy + 0.5) * step + jy;
 
-          // Strictly skip unknown / masked cells (ADR-002 & ADR-006)
           if (elevTile) {
             const n = elevTile.cellsPerSide;
             const cellM = chunkSizeM / n;
@@ -1542,7 +2119,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           const tz = sampleTerrainZ(wx, wy);
           if (tz === null) continue;
 
-          // Modulate density from suitability__* rasters (or soil_moisture fallback)
           let suitScore: number | null = null;
           if (suitabilityLayers.length > 0) {
             for (const sl of suitabilityLayers) {
@@ -1568,20 +2144,38 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
             );
           if (hashUnitFloat(prngSeed, worldGx, worldGy, 37) > prob) continue;
 
-          // Skip water surfaces
+          // Skip river water & cobbled village lanes
           let blocked = false;
+          let minRiverDist = Number.POSITIVE_INFINITY;
           for (const seg of riverSegments) {
-            if (
-              distPointToSegment2D(wx, wy, seg.x0, seg.y0, seg.x1, seg.y1) <
-              seg.widthM * 0.55 + 2.0
-            ) {
+            const rd = distPointToSegment2D(wx, wy, seg.x0, seg.y0, seg.x1, seg.y1);
+            minRiverDist = Math.min(minRiverDist, rd - seg.widthM * 0.5);
+            if (rd < seg.widthM * 0.55 + 2.2) {
               blocked = true;
               break;
             }
           }
           if (blocked) continue;
 
-          // Skip buildings, fields, and authoritative plants
+          for (const path of placedAssets.paths) {
+            for (let pi = 0; pi < path.points.length - 1; pi++) {
+              const pd = distPointToSegment2D(
+                wx,
+                wy,
+                path.points[pi][0],
+                path.points[pi][1],
+                path.points[pi + 1][0],
+                path.points[pi + 1][1],
+              );
+              if (pd < path.widthM * 0.5 + 3.2) {
+                blocked = true;
+                break;
+              }
+            }
+            if (blocked) break;
+          }
+          if (blocked) continue;
+
           for (const ez of exclusionZones) {
             if (Math.hypot(wx - ez.cx, wy - ez.cy) < ez.radiusM + margin) {
               blocked = true;
@@ -1617,6 +2211,25 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
               1.0,
             ],
           );
+
+          const styleRoll = hashUnitFloat(prngSeed, worldGx, worldGy, 89);
+          const style: "broadleaf" | "cypress" | "palm" =
+            minRiverDist < 12.0 && styleRoll < 0.32
+              ? "palm"
+              : styleRoll < 0.22
+                ? "cypress"
+                : "broadleaf";
+          placedAssets.ambientTrees.push({
+            instanceId: null,
+            name: "Illustrative Tree",
+            x: wx,
+            y: wy,
+            z: tz,
+            scale: 0.78 + 0.46 * sizeT,
+            style,
+            isAuthoritative: false,
+            seed: ((worldGx * 73856093) ^ (worldGy * 19349663) ^ prngSeed) >>> 0,
+          });
           ambientFloraCount++;
         }
       }
@@ -1632,6 +2245,80 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     maxZ = 16;
   }
 
+  // 4. Compute Village Focus & Camera Presets (Walking eye-level default + From Above option!)
+  const focusZ = sampleTerrainZ(spineOriginX, spineOriginY) ?? 0;
+  const villageFocus: Vec3 = [spineOriginX, spineOriginY, focusZ];
+
+  const cameraPresets: CameraPreset3D[] = [];
+  const eyeH = cfg.walkingEyeHeightM;
+  if (mainLanePts.length >= 2) {
+    const startPt = mainLanePts[0];
+    const lookPt = mainLanePts[Math.min(2, mainLanePts.length - 1)];
+    const startZ = (sampleTerrainZ(startPt[0], startPt[1]) ?? startPt[2]) + eyeH;
+    const lookZ = (sampleTerrainZ(lookPt[0], lookPt[1]) ?? lookPt[2]) + 2.4;
+    cameraPresets.push({
+      id: "walking_village",
+      label: "Walking (Village)",
+      position: [startPt[0], startPt[1], startZ],
+      target: [lookPt[0], lookPt[1], lookZ],
+    });
+
+    const midPt = mainLanePts[Math.min(2, mainLanePts.length - 1)];
+    const endPt = mainLanePts[mainLanePts.length - 1];
+    const midZ = (sampleTerrainZ(midPt[0], midPt[1]) ?? midPt[2]) + eyeH;
+    const endZ = (sampleTerrainZ(endPt[0], endPt[1]) ?? endPt[2]) + 2.6;
+    cameraPresets.push({
+      id: "village_square",
+      label: "Village Square",
+      position: [midPt[0], midPt[1], midZ],
+      target: [endPt[0], endPt[1], endZ],
+    });
+  } else {
+    const walkX = spineOriginX - 24;
+    const walkY = spineOriginY - 24;
+    cameraPresets.push({
+      id: "walking_village",
+      label: "Walking (Village)",
+      position: [walkX, walkY, (sampleTerrainZ(walkX, walkY) ?? focusZ) + eyeH],
+      target: [spineOriginX, spineOriginY, focusZ + 2.2],
+    });
+  }
+
+  if (placedAssets.rivers.length > 0 || placedAssets.fields.length > 0) {
+    const refField = placedAssets.fields[0];
+    const rx = refField ? refField.cx - 18 : spineOriginX - 45;
+    const ry = refField ? refField.cy - 22 : spineOriginY - 30;
+    const rz = (sampleTerrainZ(rx, ry) ?? focusZ) + 4.2;
+    cameraPresets.push({
+      id: "river_fields",
+      label: "River & Fields",
+      position: [rx, ry, rz],
+      target: [spineOriginX - 8, spineOriginY, focusZ + 2.8],
+    });
+  }
+
+  // "From above" preset overlooking the village, fields, and river
+  const aboveX = spineOriginX - 46 * spineDirX + 34 * spineDirY;
+  const aboveY = spineOriginY - 46 * spineDirY - 34 * spineDirX;
+  const aboveBaseZ = sampleTerrainZ(aboveX, aboveY) ?? focusZ;
+  cameraPresets.push({
+    id: "from_above",
+    label: "From Above",
+    position: [aboveX, aboveY, Math.max(focusZ + 38, aboveBaseZ + 28)],
+    target: [spineOriginX - 6, spineOriginY + 4, focusZ + 1.5],
+  });
+
+  // Wide multi-chunk valley overview
+  const worldCx = 0.5 * (minX + maxX);
+  const worldCy = 0.5 * (minY + maxY);
+  const worldSpan = Math.max(120, Math.hypot(maxX - minX, maxY - minY));
+  cameraPresets.push({
+    id: "wide_valley",
+    label: "Wide Valley",
+    position: [worldCx - worldSpan * 0.42, worldCy - worldSpan * 0.52, focusZ + worldSpan * 0.42],
+    target: [worldCx, worldCy, focusZ + 4],
+  });
+
   return {
     opaqueMesh: opaque.toBatch(),
     waterMesh: water.toBatch(),
@@ -1639,8 +2326,13 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       min: [minX, minY, minZ],
       max: [maxX, maxY, Math.max(minZ + 10, maxZ)],
     },
+    villageFocus,
+    cameraPresets,
+    placedAssets,
     pickables,
     sampleTerrainZ,
+    sampleMoisture,
+    isKnownTerrain,
     stats: {
       activeChunkCount: input.activeChunks.size,
       terrainTriangles,

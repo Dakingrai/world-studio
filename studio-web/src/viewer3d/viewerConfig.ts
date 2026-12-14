@@ -22,6 +22,9 @@ export interface BuildingVisualDimensions {
 
 export interface ViewerPresentationConfig {
   defaultVerticalExaggeration: number;
+  defaultSaturation: number;
+  defaultPainterlyFilter: boolean;
+  walkingEyeHeightM: number;
   defaultRiverWidthM: number;
   riverSurfaceOffsetM: number;
   riverBedDepthFactor: number;
@@ -64,7 +67,10 @@ export interface ViewerPresentationConfig {
 }
 
 export const DEFAULT_VIEWER_CONFIG: ViewerPresentationConfig = {
-  defaultVerticalExaggeration: 1.35,
+  defaultVerticalExaggeration: 1.0,
+  defaultSaturation: 1.15,
+  defaultPainterlyFilter: true,
+  walkingEyeHeightM: 1.78,
   defaultRiverWidthM: 12.0,
   riverSurfaceOffsetM: 0.25,
   riverBedDepthFactor: 0.11,
