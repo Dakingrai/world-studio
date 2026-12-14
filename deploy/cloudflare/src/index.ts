@@ -4,6 +4,9 @@ export interface Env {
   ASSETS: Fetcher;
   WORLD_DATA: R2Bucket;
   WORLD_STUDIO_CONTAINER: DurableObjectNamespace<WorldStudioContainer>;
+  WORLD_STUDIO_LLM_API_KEY?: string;
+  WORLD_STUDIO_LLM_BASE_URL?: string;
+  WORLD_STUDIO_LLM_MODEL?: string;
 }
 
 const R2_DB_KEY = "world_studio.sqlite";
@@ -17,10 +20,23 @@ const MUTATING_METHODS = new Set(["POST", "PUT", "PATCH", "DELETE"]);
 export class WorldStudioContainer extends Container<Env> {
   defaultPort = 8080;
   sleepAfter = "15m";
-  envVars = {
+  envVars: Record<string, string> = {
     WORLD_STUDIO_DB_PATH: "/data/world_studio.sqlite",
     PORT: "8080",
   };
+
+  constructor(ctx: ConstructorParameters<typeof Container<Env>>[0], env: Env) {
+    super(ctx, env);
+    if (env.WORLD_STUDIO_LLM_API_KEY) {
+      this.envVars.WORLD_STUDIO_LLM_API_KEY = env.WORLD_STUDIO_LLM_API_KEY;
+    }
+    if (env.WORLD_STUDIO_LLM_BASE_URL) {
+      this.envVars.WORLD_STUDIO_LLM_BASE_URL = env.WORLD_STUDIO_LLM_BASE_URL;
+    }
+    if (env.WORLD_STUDIO_LLM_MODEL) {
+      this.envVars.WORLD_STUDIO_LLM_MODEL = env.WORLD_STUDIO_LLM_MODEL;
+    }
+  }
 
   private hydrated = false;
   private dirty = false;
@@ -102,7 +118,13 @@ export class WorldStudioContainer extends Container<Env> {
   override async fetch(request: Request): Promise<Response> {
     await this.ensureHydrated();
     const res = await super.fetch(request);
-    if (MUTATING_METHODS.has(request.method.toUpperCase()) && res.ok) {
+    const url = new URL(request.url);
+    const isReadOnlyAssistantInterpret = url.pathname.endsWith("/assistant/interpret");
+    if (
+      MUTATING_METHODS.has(request.method.toUpperCase()) &&
+      !isReadOnlyAssistantInterpret &&
+      res.ok
+    ) {
       this.dirty = true;
       this.ctx.waitUntil(this.persistToR2());
     }
