@@ -1185,7 +1185,7 @@ def create_app(
                     extra_active_chunks.add((int(c[0]), int(c[1])))
                 steps.append(
                     BatchStepInput(
-                        ref=ch.ref,
+                        ref=None,
                         command_type="ActivateChunks",
                         payload=dict(ch.payload),
                     )
@@ -1197,7 +1197,7 @@ def create_app(
                 )
                 steps.append(
                     BatchStepInput(
-                        ref=ch.ref,
+                        ref=None,
                         command_type="RasterPatch",
                         payload=patch_payload,
                     )
