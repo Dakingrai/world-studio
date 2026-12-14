@@ -351,6 +351,16 @@ def create_app(
     def get_health() -> dict[str, str]:
         return {"status": "ok"}
 
+    @app.get("/api/auth/me")
+    def get_auth_me() -> dict[str, Any]:
+        return {
+            "auth_enabled": False,
+            "authenticated": True,
+            "email": None,
+            "login_url": None,
+            "logout_url": None,
+        }
+
     # --- Worlds & Clock ---
     @app.get("/api/worlds")
     def list_worlds() -> list[dict[str, Any]]:

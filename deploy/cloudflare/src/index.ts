@@ -1,9 +1,12 @@
 import { Container, getContainer } from "@cloudflare/containers";
+import { verifyCloudflareAccessRequest } from "./accessAuth";
 
 export interface Env {
   ASSETS: Fetcher;
   WORLD_DATA: R2Bucket;
   WORLD_STUDIO_CONTAINER: DurableObjectNamespace<WorldStudioContainer>;
+  CF_ACCESS_TEAM_DOMAIN?: string;
+  CF_ACCESS_AUD?: string;
   WORLD_STUDIO_LLM_API_KEY?: string;
   WORLD_STUDIO_LLM_BASE_URL?: string;
   WORLD_STUDIO_LLM_MODEL?: string;
@@ -155,6 +158,16 @@ export class WorldStudioContainer extends Container<Env> {
   }
 }
 
+function requiresAuthorAuth(method: string, pathname: string): boolean {
+  if (MUTATING_METHODS.has(method.toUpperCase())) {
+    return true;
+  }
+  if (pathname.startsWith("/api/assistant") || pathname.includes("/assistant/")) {
+    return true;
+  }
+  return false;
+}
+
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
     const url = new URL(request.url);
@@ -164,8 +177,60 @@ export default {
       return new Response("Not Found", { status: 404 });
     }
 
-    // Proxy all World Studio API calls to the singleton R2-backed backend container
+    const accessConfigured = Boolean(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD);
+
+    // Cloudflare Access protects /auth/login at the edge and sets the CF_Authorization cookie.
+    // Once authenticated, redirect straight back into World Studio.
+    if (url.pathname === "/auth/login") {
+      const target = new URL("/?studio=1", url.origin);
+      return Response.redirect(target.toString(), 302);
+    }
+
+    // Lightweight auth status endpoint for the Studio UI
+    if (url.pathname === "/api/auth/me") {
+      if (!accessConfigured) {
+        return Response.json({
+          auth_enabled: false,
+          authenticated: true,
+          email: null,
+          login_url: null,
+          logout_url: null,
+        });
+      }
+      const identity = await verifyCloudflareAccessRequest(
+        request,
+        env.CF_ACCESS_TEAM_DOMAIN!,
+        env.CF_ACCESS_AUD!,
+      );
+      return Response.json({
+        auth_enabled: true,
+        authenticated: identity !== null,
+        email: identity?.email ?? null,
+        login_url: "/auth/login",
+        logout_url: "/cdn-cgi/access/logout",
+      });
+    }
+
+    // Proxy World Studio API calls to the singleton R2-backed backend container,
+    // gating all mutations and AI assistant endpoints behind verified Cloudflare Access JWTs.
     if (url.pathname.startsWith("/api/") || url.pathname === "/api") {
+      if (accessConfigured && requiresAuthorAuth(request.method, url.pathname)) {
+        const identity = await verifyCloudflareAccessRequest(
+          request,
+          env.CF_ACCESS_TEAM_DOMAIN!,
+          env.CF_ACCESS_AUD!,
+        );
+        if (!identity) {
+          return Response.json(
+            {
+              error: "Unauthorized",
+              detail: "Sign in with Cloudflare Access to edit this world or use AI authoring.",
+              login_url: "/auth/login",
+            },
+            { status: 401 },
+          );
+        }
+      }
       const container = getContainer(env.WORLD_STUDIO_CONTAINER, "primary");
       return container.fetch(request);
     }

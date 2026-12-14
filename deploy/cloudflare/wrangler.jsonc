@@ -9,6 +9,10 @@
       "custom_domain": true
     }
   ],
+  "vars": {
+    "CF_ACCESS_TEAM_DOMAIN": "https://throbbing-frost-6bbf.cloudflareaccess.com",
+    "CF_ACCESS_AUD": "2196f075e4bafe8665cd740020d57e10dfa2d5e90d3f7eb8fdf8eddcfd30738d"
+  },
   "observability": {
     "enabled": true,
     "traces": {
@@ -19,7 +23,7 @@
     "directory": "../../studio-web/dist",
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
-    "run_worker_first": ["/api/*"]
+    "run_worker_first": ["/api/*", "/auth/*"]
   },
   "r2_buckets": [
     {

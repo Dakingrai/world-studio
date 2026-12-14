@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  type AuthStatus,
   type CalendarReadout,
   type ConsistencyWarning,
   type DefinitionRecord,
@@ -65,7 +66,14 @@ export const App: React.FC = () => {
   const [clockState, setClockState] = useState<WorldClockState | null>(null);
   const [calendarReadout, setCalendarReadout] = useState<CalendarReadout | null>(null);
   const [undoState, setUndoState] = useState<UndoState | null>(null);
-  const [appSurface, setAppSurface] = useState<AppSurface>("world");
+  const [appSurface, setAppSurface] = useState<AppSurface>(() => {
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("studio") === "1") return "studio";
+    }
+    return "world";
+  });
+  const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [studioSection, setStudioSection] = useState<StudioSection>("environment");
   const setActiveTab = useCallback((tab: StudioTab) => {
     if (tab === "explore3d") {
@@ -170,6 +178,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     void loadWorlds();
+    void api
+      .getAuthMe()
+      .then((st) => setAuthStatus(st))
+      .catch(() => setAuthStatus(null));
+    if (typeof window !== "undefined") {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get("studio") === "1") {
+        params.delete("studio");
+        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
+        window.history.replaceState({}, "", nextUrl);
+      }
+    }
   }, [loadWorlds]);
 
   const refreshWorldData = useCallback(async (worldId: string) => {
@@ -791,6 +811,27 @@ export const App: React.FC = () => {
           >
             Administration
           </button>
+          {authStatus?.auth_enabled &&
+            (authStatus.authenticated ? (
+              <a
+                href={authStatus.logout_url ?? "/cdn-cgi/access/logout"}
+                className="studio-btn"
+                style={{ textDecoration: "none" }}
+                title={`Signed in as ${authStatus.email ?? "authorized user"} — click to sign out`}
+                data-testid="studio-signout-link"
+              >
+                {authStatus.email ? `${authStatus.email.split("@")[0]} · Sign out` : "Sign out"}
+              </a>
+            ) : (
+              <a
+                href={authStatus.login_url ?? "/auth/login"}
+                className="studio-btn primary"
+                style={{ textDecoration: "none" }}
+                data-testid="studio-signin-link"
+              >
+                Sign in to Edit
+              </a>
+            ))}
           <button
             type="button"
             className="studio-enter-world-btn"

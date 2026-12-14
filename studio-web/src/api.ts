@@ -230,6 +230,14 @@ export interface EventRecord {
   event_sha256: string;
 }
 
+export interface AuthStatus {
+  auth_enabled: boolean;
+  authenticated: boolean;
+  email: string | null;
+  login_url: string | null;
+  logout_url: string | null;
+}
+
 export interface AssistantStatus {
   configured: boolean;
   provider: string;
@@ -830,6 +838,7 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
+  getAuthMe: () => requestJson<AuthStatus>("/api/auth/me"),
   getAssistantStatus: () => requestJson<AssistantStatus>("/api/assistant/status"),
   interpretEcology: (
     worldId: string,
