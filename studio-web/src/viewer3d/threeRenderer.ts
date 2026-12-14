@@ -988,16 +988,20 @@ export class ThreeVillageRenderer {
 
     const hitPt = new THREE.Vector3();
     const box = new THREE.Box3();
-    let best: PickableEntity3D | null = null;
-    let bestDistSq = Number.POSITIVE_INFINITY;
+    let bestInhabitant: PickableEntity3D | null = null;
+    let bestInhabitantDistSq = Number.POSITIVE_INFINITY;
+    let bestSolid: PickableEntity3D | null = null;
+    let bestSolidDistSq = Number.POSITIVE_INFINITY;
+    let bestGround: PickableEntity3D | null = null;
+    let bestGroundDistSq = Number.POSITIVE_INFINITY;
 
     for (const p of pickables) {
       const live = p.visualKind === "inhabitant" ? this.villagerById.get(p.instanceId) : undefined;
       if (live) {
         const pos = live.group.position;
-        const h = live.heightScale * 1.78 + 0.25;
-        box.min.set(pos.x - 0.55, pos.y, pos.z - 0.55);
-        box.max.set(pos.x + 0.55, pos.y + h, pos.z + 0.55);
+        const h = live.heightScale * 1.78 + 0.35;
+        box.min.set(pos.x - 0.65, pos.y - 0.05, pos.z - 0.65);
+        box.max.set(pos.x + 0.65, pos.y + h, pos.z + 0.65);
       } else {
         // Map planar (wx, wy, wz) AABB into Three.js Y-up (wx, wz, -wy)
         box.min.set(p.bounds.min[0], p.bounds.min[2], -p.bounds.max[1]);
@@ -1006,13 +1010,30 @@ export class ThreeVillageRenderer {
       const res = raycaster.ray.intersectBox(box, hitPt);
       if (res) {
         const dSq = raycaster.ray.origin.distanceToSquared(hitPt);
-        if (dSq < bestDistSq) {
-          bestDistSq = dSq;
-          best = p;
+        if (p.visualKind === "inhabitant") {
+          if (dSq < bestInhabitantDistSq) {
+            bestInhabitantDistSq = dSq;
+            bestInhabitant = p;
+          }
+        } else if (p.visualKind === "field" || p.visualKind === "river") {
+          if (dSq < bestGroundDistSq) {
+            bestGroundDistSq = dSq;
+            bestGround = p;
+          }
+        } else if (dSq < bestSolidDistSq) {
+          bestSolidDistSq = dSq;
+          bestSolid = p;
         }
       }
     }
-    return best;
+
+    // Ground-area containers (fields, rivers) never occlude a person standing inside them;
+    // solid structures (houses, school, granary) still occlude people behind them.
+    if (bestInhabitant && (!bestSolid || bestInhabitantDistSq <= bestSolidDistSq + 1.0)) {
+      return bestInhabitant;
+    }
+    if (bestSolid) return bestSolid;
+    return bestGround;
   }
 
   projectAnchors(
