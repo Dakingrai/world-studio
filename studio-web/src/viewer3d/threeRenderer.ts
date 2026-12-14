@@ -120,7 +120,7 @@ export class ThreeVillageRenderer {
   private readonly dynamicWorldGroup = new THREE.Group();
   private readonly atmosphereGroup = new THREE.Group();
 
-  private clouds: Array<{ sprite: THREE.Sprite; baseX: number; baseZ: number }> = [];
+  private clouds: Array<{ sprite: THREE.Sprite; baseX: number; baseY: number; baseZ: number }> = [];
   private smokeParticles: SmokeParticle[] = [];
   private birds: CirclingBird[] = [];
   private butterflies: FlutterButterfly[] = [];
@@ -265,22 +265,24 @@ export class ThreeVillageRenderer {
   private initSkyClouds(): void {
     const rng = createSeededRng(42);
     const R = (a: number, b: number) => a + (b - a) * rng();
-    for (let i = 0; i < 14; i++) {
+    for (let i = 0; i < 12; i++) {
       const mat = new THREE.SpriteMaterial({
         map: this.kit.cloudTextures[i % this.kit.cloudTextures.length],
         fog: false,
         depthWrite: false,
         transparent: true,
+        opacity: 0.9,
       });
       const sp = new THREE.Sprite(mat);
-      const ang = (i / 14) * Math.PI * 2 + R(-0.18, 0.18);
-      const dist = R(270, 360);
-      const sc = R(88, 165);
+      const ang = (i / 12) * Math.PI * 2 + R(-0.22, 0.22);
+      const dist = R(480, 680);
+      const sc = R(72, 130);
       const bx = Math.cos(ang) * dist;
+      const by = R(185, 310);
       const bz = Math.sin(ang) * dist;
-      sp.position.set(bx, R(52, 122), bz);
-      sp.scale.set(sc, sc * 0.625, 1);
-      this.clouds.push({ sprite: sp, baseX: bx, baseZ: bz });
+      sp.position.set(bx, by, bz);
+      sp.scale.set(sc, sc * 0.46, 1);
+      this.clouds.push({ sprite: sp, baseX: bx, baseY: by, baseZ: bz });
       this.scene.add(sp);
     }
   }
@@ -352,11 +354,12 @@ export class ThreeVillageRenderer {
       this.camera.position.y = camGround + 0.85;
     }
 
-    // Drift sky clouds gently around the village focus
+    // Drift high sky clouds gently around the village focus (always well above horizon hills)
     for (const c of this.clouds) {
-      c.baseX += dt * 1.25;
-      if (c.baseX > 380) c.baseX = -380;
+      c.baseX += dt * 1.4;
+      if (c.baseX > 720) c.baseX = -720;
       c.sprite.position.x = this.villageFocusThree.x + c.baseX;
+      c.sprite.position.y = this.villageFocusThree.y + c.baseY;
       c.sprite.position.z = this.villageFocusThree.z + c.baseZ;
     }
 

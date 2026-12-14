@@ -287,25 +287,34 @@ export function buildPaintedCloudTex(rng: () => number): THREE.CanvasTexture {
   const n = 16 + ((rng() * 10) | 0);
   const o = R(0, 99);
 
+  // Continuous soft cumulus base puffs so clouds never develop hollow cave-like arches underneath
+  const baseCount = 8;
+  for (let i = 0; i < baseCount; i++) {
+    const t = i / (baseCount - 1);
+    const x = 0.20 + t * 0.60 + R(-0.03, 0.03);
+    const edgeFade = 1 - Math.abs(t - 0.5) * 1.15;
+    const r = R(0.065, 0.095) * (0.65 + 0.45 * edgeFade);
+    puffs.push([x, A * 0.73 - R(0.0, 0.03), r]);
+  }
   for (let i = 0; i < n; i++) {
-    const x = R(0.16, 0.84);
-    const top = 1 - Math.abs(x - 0.5) * 1.7;
-    const r = R(0.06, 0.13) * (0.55 + top * 0.8);
-    puffs.push([x, A * 0.78 - r * R(0.4, 1.1) - top * R(0.04, 0.22), r]);
+    const x = R(0.20, 0.80);
+    const top = Math.max(0, 1 - Math.abs(x - 0.5) * 1.85);
+    const r = R(0.05, 0.105) * (0.55 + top * 0.75);
+    puffs.push([x, A * 0.73 - r * R(0.35, 0.95) - top * R(0.03, 0.16), r]);
   }
   const field = (x: number, y: number): number => {
     let f = 0;
     for (const [px, py, r] of puffs) {
       const dx = x - px;
-      const dy = (y - py) * 1.15;
+      const dy = (y - py) * 1.25;
       const q = 1 - Math.sqrt(dx * dx + dy * dy) / r;
       if (q > 0) f += q * q * (3 - 2 * q);
     }
-    return (1 - Math.exp(-2.2 * f)) * sstep(A * 0.86, A * 0.74, y);
+    return (1 - Math.exp(-2.2 * f)) * sstep(A * 0.84, A * 0.70, y);
   };
-  const SH = [150, 168, 206];
-  const MD = [221, 229, 243];
-  const HI = [255, 253, 246];
+  const SH = [178, 192, 218];
+  const MD = [230, 236, 246];
+  const HI = [255, 253, 248];
   const lerp3 = (a: number[], b: number[], k: number) => a.map((v, idx) => v + (b[idx] - v) * k);
 
   for (let j = 0; j < Hc; j++) {
