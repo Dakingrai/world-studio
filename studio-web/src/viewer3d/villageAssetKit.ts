@@ -939,7 +939,7 @@ export function buildCropFieldAsset(
     }
     sGeom.setAttribute("uv", new THREE.BufferAttribute(uvs, 2));
     sGeom.computeVertexNormals();
-    const paddyWater = new THREE.Mesh(sGeom, kit.materials.water);
+    const paddyWater = new THREE.Mesh(sGeom, kit.materials.paddyWater);
     paddyWater.renderOrder = 1;
     grp.add(paddyWater);
   }
@@ -1387,65 +1387,257 @@ export function buildCobbledPathMesh(
   return im;
 }
 
-/* ---------- 7. Reflective River Ribbon & Bank Boulders ---------- */
+/* ---------- 7. Natural Lowland River, Horizon Continuation, Tapered Ends, Banks & Reeds ---------- */
+
+export interface AuthoredBounds2D {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+}
+
+interface RiverRenderSample {
+  wx: number;
+  wy: number;
+  wz: number;
+  distAlong: number;
+  widthMul: number;
+  fade: number;
+  isExtension: boolean;
+}
+
+function isNearAuthoredEdge(
+  wx: number,
+  wy: number,
+  bounds: AuthoredBounds2D | null,
+  marginM = 24.0,
+): boolean {
+  if (!bounds) return false;
+  return (
+    wx <= bounds.minX + marginM ||
+    wx >= bounds.maxX - marginM ||
+    wy <= bounds.minY + marginM ||
+    wy >= bounds.maxY - marginM
+  );
+}
+
+/**
+ * Compute visual continuation points extending a river smoothly beyond an outer authored map edge
+ * into the distant backdrop, gently meandering and curving out of sight behind horizon hills.
+ */
+function buildRiverHorizonExtension(
+  endPt: [number, number, number],
+  prevPt: [number, number, number],
+  bendSign: number,
+  maxDistM = 380,
+): Array<[number, number, number, number]> {
+  let dx = endPt[0] - prevPt[0];
+  let dy = endPt[1] - prevPt[1];
+  const len = Math.max(1e-4, Math.hypot(dx, dy));
+  dx /= len;
+  dy /= len;
+
+  const out: Array<[number, number, number, number]> = [];
+  let cx = endPt[0];
+  let cy = endPt[1];
+  const cz = endPt[2];
+  const stepM = 14.0;
+  const steps = Math.ceil(maxDistM / stepM);
+  let curAngle = Math.atan2(dy, dx);
+
+  for (let i = 1; i <= steps; i++) {
+    const t = i / steps;
+    // Gentle organic S-curve bending gradually out of sight behind the rolling horizon hills
+    const curveRate = bendSign * (0.045 + 0.055 * t) + Math.sin(t * Math.PI * 2.2) * 0.035;
+    curAngle += curveRate;
+    cx += Math.cos(curAngle) * stepM;
+    cy += Math.sin(curAngle) * stepM;
+    // Slight gentle drop so the distant river stays seated in its valley pass
+    const wz = cz - t * 1.4;
+    out.push([cx, cy, wz, t]);
+  }
+  return out;
+}
 
 export function buildRiverWaterAndBanks(
   rivers: PlacedRiverAsset[],
   kit: PainterlyMaterialKit,
   sampleWorldZ: (wx: number, wy: number) => number | null,
   seed: number,
+  authoredBounds: AuthoredBounds2D | null = null,
+  showRiparianReeds = true,
 ): THREE.Group {
   const grp = new THREE.Group();
   const rng = createSeededRng(seed ^ 0xa5a5a5a5);
   const R = (a: number, b: number) => a + (b - a) * rng();
   const bankRocks: THREE.BufferGeometry[] = [];
+  const reedPlacements: Array<[number, number, number, number, number, number]> = [];
 
   for (const riv of rivers) {
     if (riv.points.length < 2) continue;
-    const halfW = riv.widthM * 0.54;
+    const baseHalfW = riv.widthM * 0.54;
+    const pts = riv.points;
+
+    const startAtEdge = isNearAuthoredEdge(pts[0][0], pts[0][1], authoredBounds);
+    const endAtEdge = isNearAuthoredEdge(
+      pts[pts.length - 1][0],
+      pts[pts.length - 1][1],
+      authoredBounds,
+    );
+
+    // Assemble unified river samples: optional start horizon extension + authored reach + optional end extension
+    const samples: RiverRenderSample[] = [];
+    if (startAtEdge) {
+      const extStart = buildRiverHorizonExtension(pts[0], pts[1], -1);
+      // Prepend in reverse order so polyline flows continuously from far backdrop -> start edge
+      for (let i = extStart.length - 1; i >= 0; i--) {
+        const [ex, ey, ez, t] = extStart[i];
+        samples.push({
+          wx: ex,
+          wy: ey,
+          wz: ez,
+          distAlong: 0,
+          widthMul: 1.0 - 0.42 * t,
+          fade: 1.0 - sstep(0.32, 0.96, t),
+          isExtension: true,
+        });
+      }
+    }
+
+    // Measure total authored length so interior ends can taper smoothly without flat caps
+    let authoredLen = 0;
+    const authCum: number[] = [0];
+    for (let i = 1; i < pts.length; i++) {
+      authoredLen += Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]);
+      authCum.push(authoredLen);
+    }
+    const taperLen = Math.min(authoredLen * 0.35, Math.max(8.0, riv.widthM * 1.4));
+
+    for (let i = 0; i < pts.length; i++) {
+      const [wx, wy, wz] = pts[i];
+      const d = authCum[i];
+      // Organic width variation along pools and bends
+      let widthMul =
+        1.0 + 0.16 * Math.sin(d * 0.042 + 0.6) + 0.08 * Math.cos(d * 0.085 + 1.4);
+      let fade = 1.0;
+
+      // If an endpoint sits strictly inside the authored area, taper width & fade gently into bank
+      if (!startAtEdge && d < taperLen) {
+        const k = sstep(0, taperLen, d);
+        widthMul *= 0.08 + 0.92 * Math.sqrt(k);
+        fade *= sstep(0.0, 0.35, k);
+      }
+      if (!endAtEdge && authoredLen - d < taperLen) {
+        const k = sstep(0, taperLen, authoredLen - d);
+        widthMul *= 0.08 + 0.92 * Math.sqrt(k);
+        fade *= sstep(0.0, 0.35, k);
+      }
+
+      samples.push({
+        wx,
+        wy,
+        wz,
+        distAlong: 0,
+        widthMul,
+        fade,
+        isExtension: false,
+      });
+    }
+
+    if (endAtEdge) {
+      const extEnd = buildRiverHorizonExtension(pts[pts.length - 1], pts[pts.length - 2], 1);
+      for (let i = 0; i < extEnd.length; i++) {
+        const [ex, ey, ez, t] = extEnd[i];
+        samples.push({
+          wx: ex,
+          wy: ey,
+          wz: ez,
+          distAlong: 0,
+          widthMul: 1.0 - 0.42 * t,
+          fade: 1.0 - sstep(0.32, 0.96, t),
+          isExtension: true,
+        });
+      }
+    }
+
+    // Recompute continuous arc-length along unified river for smooth downstream flow UVs
+    let runningDist = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if (i > 0) {
+        runningDist += Math.hypot(
+          samples[i].wx - samples[i - 1].wx,
+          samples[i].wy - samples[i - 1].wy,
+        );
+      }
+      samples[i].distAlong = runningDist;
+    }
+
     const positions: number[] = [];
     const uvs: number[] = [];
+    const fades: number[] = [];
     const indices: number[] = [];
-    let distAlong = 0;
 
-    for (let i = 0; i < riv.points.length; i++) {
-      const [wx, wy, wz] = riv.points[i];
+    for (let i = 0; i < samples.length; i++) {
+      const cur = samples[i];
       let txDir = 0;
       let tyDir = 1;
-      if (i < riv.points.length - 1) {
-        txDir = riv.points[i + 1][0] - wx;
-        tyDir = riv.points[i + 1][1] - wy;
+      if (i > 0 && i < samples.length - 1) {
+        txDir = samples[i + 1].wx - samples[i - 1].wx;
+        tyDir = samples[i + 1].wy - samples[i - 1].wy;
+      } else if (i < samples.length - 1) {
+        txDir = samples[i + 1].wx - cur.wx;
+        tyDir = samples[i + 1].wy - cur.wy;
       } else {
-        txDir = wx - riv.points[i - 1][0];
-        tyDir = wy - riv.points[i - 1][1];
+        txDir = cur.wx - samples[i - 1].wx;
+        tyDir = cur.wy - samples[i - 1].wy;
       }
       const len = Math.max(1e-4, Math.hypot(txDir, tyDir));
-      if (i > 0) {
-        distAlong += Math.hypot(wx - riv.points[i - 1][0], wy - riv.points[i - 1][1]);
-      }
       const nx = -tyDir / len;
       const ny = txDir / len;
+      const halfW = baseHalfW * cur.widthMul;
 
-      const left3 = worldToThree(wx - nx * halfW, wy - ny * halfW, wz);
-      const right3 = worldToThree(wx + nx * halfW, wy + ny * halfW, wz);
+      const left3 = worldToThree(cur.wx - nx * halfW, cur.wy - ny * halfW, cur.wz);
+      const right3 = worldToThree(cur.wx + nx * halfW, cur.wy + ny * halfW, cur.wz);
       positions.push(left3.x, left3.y, left3.z, right3.x, right3.y, right3.z);
-      uvs.push(0, distAlong / 16.0, 1, distAlong / 16.0);
+      uvs.push(0, cur.distAlong / 16.0, 1, cur.distAlong / 16.0);
+      fades.push(cur.fade, cur.fade);
 
-      if (i < riv.points.length - 1) {
+      if (i < samples.length - 1) {
         const base = i * 2;
         indices.push(base, base + 2, base + 3, base, base + 3, base + 1);
       }
 
-      // Scatter occasional painted river boulders along the grassy/pebbly shoreline
-      if (i % 2 === 0) {
+      // Bank pebbles, boulders & swaying riparian reeds along authored riverbanks
+      if (!cur.isExtension) {
         for (const side of [-1, 1]) {
-          if (rng() < 0.52) {
-            const bOff = halfW + R(0.2, 2.4);
-            const bx = wx + nx * side * bOff + R(-0.8, 0.8);
-            const by = wy + ny * side * bOff + R(-0.8, 0.8);
+          // Pebbles & mossy river boulders along the waterline
+          if (i % 2 === 0 && rng() < 0.65) {
+            const bOff = halfW + R(0.15, 2.2);
+            const bx = cur.wx + nx * side * bOff + R(-0.9, 0.9);
+            const by = cur.wy + ny * side * bOff + R(-0.9, 0.9);
             const bz = sampleWorldZ(bx, by);
             if (bz !== null) {
-              appendRockGeometry(bankRocks, bx, by, bz, R(0.28, 0.82), (seed + i * 37 + side * 11) | 0);
+              appendRockGeometry(
+                bankRocks,
+                bx,
+                by,
+                bz,
+                R(0.22, 0.68),
+                (seed + i * 37 + side * 11) | 0,
+              );
+            }
+          }
+
+          // Reeds & tall riparian grasses clustering naturally along both banks
+          if (showRiparianReeds && rng() < 0.78) {
+            const clumps = 2 + ((rng() * 3) | 0);
+            for (let c = 0; c < clumps; c++) {
+              const rOff = halfW + R(-0.25, 2.4);
+              const rx = cur.wx + nx * side * rOff + R(-1.6, 1.6);
+              const ry = cur.wy + ny * side * rOff + R(-1.6, 1.6);
+              const rz = sampleWorldZ(rx, ry);
+              if (rz === null) continue;
+              reedPlacements.push([rx, ry, rz, R(0.68, 1.42), R(0.9, 1.35), R(0, Math.PI * 2)]);
             }
           }
         }
@@ -1455,6 +1647,7 @@ export function buildRiverWaterAndBanks(
     const wGeom = new THREE.BufferGeometry();
     wGeom.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
     wGeom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
+    wGeom.setAttribute("aFade", new THREE.Float32BufferAttribute(fades, 1));
     wGeom.setIndex(indices);
     wGeom.computeVertexNormals();
     const wMesh = new THREE.Mesh(wGeom, kit.materials.water);
@@ -1464,6 +1657,33 @@ export function buildRiverWaterAndBanks(
 
   const rockMesh = buildMergedMesh(bankRocks, kit, "rock");
   if (rockMesh) grp.add(rockMesh);
+
+  // Swaying riparian reeds & sedges along the river margins
+  if (reedPlacements.length > 0) {
+    const reedGeom = buildRiceTuftGeometry(0.11);
+    const im = new THREE.InstancedMesh(reedGeom, kit.materials.riceStalk, reedPlacements.length);
+    const m4 = new THREE.Matrix4();
+    const q = new THREE.Quaternion();
+    const e = new THREE.Euler();
+    const reedPal = ["#3c6e32", "#4e7e3a", "#5e8742", "#6c8444", "#466f38", "#7d8b4a"].map(col);
+    const pick = <T,>(arr: T[]): T => arr[(rng() * arr.length) | 0];
+
+    reedPlacements.forEach(([rx, ry, rz, hScale, wScale, yaw], idx) => {
+      const p3 = worldToThree(rx, ry, rz - 0.04);
+      e.set(R(-0.12, 0.12), yaw, R(-0.12, 0.12));
+      q.setFromEuler(e);
+      m4.compose(p3, q, new THREE.Vector3(wScale, hScale, wScale));
+      im.setMatrixAt(idx, m4);
+      im.setColorAt(idx, pick(reedPal));
+    });
+    im.instanceMatrix.needsUpdate = true;
+    if (im.instanceColor) im.instanceColor.needsUpdate = true;
+    im.castShadow = true;
+    im.receiveShadow = true;
+    im.frustumCulled = false;
+    grp.add(im);
+  }
+
   return grp;
 }
 
@@ -1471,6 +1691,7 @@ export function buildRiverWaterAndBanks(
 
 export interface BuiltTerrainAndMeadow {
   group: THREE.Group;
+  authoredBounds: AuthoredBounds2D | null;
   sampleThreeGroundY: (tx: number, tz: number) => number | null;
   sampleWorldGroundZ: (wx: number, wy: number) => number | null;
 }
@@ -1578,7 +1799,8 @@ export function buildPainterlyTerrainAndMeadow(
   const DRY_TAN = col("#d1c7a4");
   const DRY_SAGE = col("#9ba474");
   const DIRT = col("#c9b78e");
-  const BANK_SAND = col("#c8b68e");
+  const WET_MUD = col("#6b593d");
+  const BANK_SAND = col("#b6a27a");
   const HORIZON_MIST = col("#c9e0ec");
   const tmpCol = new THREE.Color();
   const dryGroundCol = new THREE.Color();
@@ -1673,7 +1895,15 @@ export function buildPainterlyTerrainAndMeadow(
         if (dp < 2.2) tmpCol.lerp(DIRT, (1 - sstep(0.1, 2.2, dp)) * 0.82);
 
         const dr = riverClearance(wx, wy);
-        if (dr < 2.8) tmpCol.lerp(BANK_SAND, (1 - sstep(-1.0, 2.8, dr)) * 0.72);
+        if (dr < 3.6) {
+          // Natural riverbank gradient: wet dark mud at waterline -> sandy pebbles -> grassy bank
+          const sandW = (1 - sstep(0.2, 3.6, dr)) * 0.72;
+          tmpCol.lerp(BANK_SAND, sandW);
+          if (dr < 1.35) {
+            const mudW = (1 - sstep(-1.2, 1.35, dr)) * 0.78;
+            tmpCol.lerp(WET_MUD, mudW);
+          }
+        }
 
         for (const b of sceneData.placedAssets.buildings) {
           const bd = Math.hypot(wx - b.x, wy - b.y) - 0.5 * Math.max(b.widthM, b.depthM);
@@ -1715,9 +1945,43 @@ export function buildPainterlyTerrainAndMeadow(
   const meanDryness = moistureDryness(meanMoisture);
   const meanElev = elevCount > 0 ? elevSum / elevCount : sceneData.worldBounds.min[2];
 
+  const authoredBounds: AuthoredBounds2D | null =
+    Number.isFinite(authMinX) && Number.isFinite(authMaxX)
+      ? { minX: authMinX, minY: authMinY, maxX: authMaxX, maxY: authMaxY }
+      : null;
+
+  // Precompute extended horizon river corridor points so the distant skirt carves a natural valley pass
+  const horizonRiverPts: Array<[number, number, number]> = [];
+  if (authoredBounds) {
+    for (const riv of sceneData.placedAssets.rivers) {
+      if (riv.points.length < 2) continue;
+      const hw = riv.widthM * 0.55;
+      if (isNearAuthoredEdge(riv.points[0][0], riv.points[0][1], authoredBounds)) {
+        for (const [ex, ey] of buildRiverHorizonExtension(riv.points[0], riv.points[1], -1)) {
+          horizonRiverPts.push([ex, ey, hw]);
+        }
+      }
+      const last = riv.points[riv.points.length - 1];
+      const prev = riv.points[riv.points.length - 2];
+      if (isNearAuthoredEdge(last[0], last[1], authoredBounds)) {
+        for (const [ex, ey] of buildRiverHorizonExtension(last, prev, 1)) {
+          horizonRiverPts.push([ex, ey, hw]);
+        }
+      }
+    }
+  }
+  const extendedRiverClearance = (wx: number, wy: number): number => {
+    let minD = riverClearance(wx, wy);
+    for (const [rx, ry, hw] of horizonRiverPts) {
+      const d = Math.hypot(wx - rx, wy - ry) - hw;
+      if (d < minD) minD = d;
+    }
+    return minD;
+  };
+
   // Seamless atmospheric horizon skirt + layered rolling hills beyond the authored area
   // (purely outside authored chunk bounds so ADR-002 interior unknown holes stay untouched)
-  if (Number.isFinite(authMinX) && Number.isFinite(authMaxX)) {
+  if (authoredBounds) {
     const skirtGeoms: THREE.BufferGeometry[] = [];
     const perimSegs = 128;
     const ringDists = [0, 12, 32, 68, 120, 190, 280, 400, 560];
@@ -1785,12 +2049,13 @@ export function buildPainterlyTerrainAndMeadow(
         const baseZ = edgeHeights[s];
         const f1 = fbm(wx * 0.008 + 2.1, wy * 0.008 + 5.7);
         const f2 = fbm(wx * 0.022 + 9.3, wy * 0.022 + 1.4);
-        // Keep river valleys slightly lower where rivers exit the authored area
-        const dRiv = riverClearance(wx, wy);
-        const valleyPass = sstep(6.0, 55.0, dRiv);
+        // Keep river valleys carved below the water surface where extended rivers exit into the backdrop
+        const dRiv = extendedRiverClearance(wx, wy);
+        const valleyPass = sstep(4.0, 58.0, dRiv);
+        const riverTrough = (1.0 - sstep(-2.0, 14.0, dRiv)) * 2.2;
         const foothillH = (f1 * 28.0 + f2 * 10.0 - 6.0) * outBlend * valleyPass;
-        const ridgeH = (12.0 + f1 * 48.0) * farBlend * (0.35 + 0.65 * valleyPass);
-        const wz = baseZ - (ri === 0 ? 0.12 : 0.0) + foothillH + ridgeH;
+        const ridgeH = (12.0 + f1 * 48.0) * farBlend * (0.28 + 0.72 * valleyPass);
+        const wz = baseZ - (ri === 0 ? 0.12 : 0.0) - riverTrough + foothillH + ridgeH;
 
         const p3 = worldToThree(wx, wy, wz);
         const vIdx = ri * colsPerRing + s;
@@ -2000,5 +2265,5 @@ export function buildPainterlyTerrainAndMeadow(
     if (rMesh) grp.add(rMesh);
   }
 
-  return { group: grp, sampleThreeGroundY, sampleWorldGroundZ };
+  return { group: grp, authoredBounds, sampleThreeGroundY, sampleWorldGroundZ };
 }

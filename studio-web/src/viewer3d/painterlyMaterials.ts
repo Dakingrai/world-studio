@@ -424,7 +424,7 @@ export function patchToonMaterial(
   return mat;
 }
 
-/* ---------- Reflective Stylized Water Shader ---------- */
+/* ---------- Natural Lowland River & Still Muddy Paddy Water Shaders ---------- */
 
 export function createReflectiveWaterMaterial(
   uTime: { value: number },
@@ -440,12 +440,125 @@ export function createReflectiveWaterMaterial(
       uSkyTop: { value: col("#1f74d1") },
       uSkyMid: { value: col("#6bb2ea") },
       uSkyHor: { value: col("#d5eaf5") },
-      uDeepWater: { value: col("#1e6e7d") },
-      uShallowWater: { value: col("#5ab2a4") },
-      uFoamColor: { value: col("#f5f7f0") },
+      uDeepWater: { value: col("#224945") },
+      uMidWater: { value: col("#39614f") },
+      uShallowWater: { value: col("#6c6f48") },
+      uBankMud: { value: col("#7a6849") },
+      uFoamColor: { value: col("#ebe6d5") },
       uFogColor: { value: col("#cfe6f3") },
-      uFogNear: { value: 85.0 },
-      uFogFar: { value: 440.0 },
+      uFogNear: { value: 140.0 },
+      uFogFar: { value: 680.0 },
+    },
+    vertexShader: `
+      attribute float aFade;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFade;
+      void main() {
+        vUv = uv;
+        vFade = aFade;
+        vec4 wp = modelMatrix * vec4(position, 1.0);
+        vWorldPos = wp.xyz;
+        gl_Position = projectionMatrix * viewMatrix * wp;
+      }
+    `,
+    fragmentShader: `
+      uniform float uTime;
+      uniform vec3 uSunDir;
+      uniform vec3 uSkyTop, uSkyMid, uSkyHor;
+      uniform vec3 uDeepWater, uMidWater, uShallowWater, uBankMud, uFoamColor;
+      uniform vec3 uFogColor;
+      uniform float uFogNear, uFogFar;
+      varying vec3 vWorldPos;
+      varying vec2 vUv;
+      varying float vFade;
+      ${GLNOISE}
+
+      void main() {
+        vec2 p = vWorldPos.xz;
+        // Gentle downstream flow strictly along the river polyline (vUv.y = arc-length)
+        float flow1 = uTime * 0.22;
+        float flow2 = uTime * 0.36;
+        float r1 = vn(vec2(vUv.x * 4.8, vUv.y * 4.2 - flow1));
+        float r2 = vn(vec2(vUv.x * 9.5 + 2.3, vUv.y * 8.6 - flow2));
+        float ripple = (r1 * 0.62 + r2 * 0.38) - 0.5;
+
+        // Soft organic normal perturbation
+        vec3 N = normalize(vec3(ripple * 0.16, 1.0, (r2 - 0.5) * 0.15));
+        vec3 V = normalize(cameraPosition - vWorldPos);
+        vec3 R = reflect(-V, N);
+
+        // Soft, natural Fresnel sky reflection (never harsh mirror-cyan)
+        float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.8);
+        float rh = clamp(R.y, 0.0, 1.0);
+        vec3 reflSky = mix(uSkyHor, uSkyMid, smoothstep(0.0, 0.28, rh));
+        reflSky = mix(reflSky, uSkyTop, smoothstep(0.28, 0.85, rh));
+        // Warm, slightly desaturated natural reflection tint
+        reflSky = mix(reflSky, vec3(0.76, 0.82, 0.78), 0.28);
+
+        // Depth colour profile from vUv.x in [0..1]: muddy bank -> earthy greenish shallows -> deep olive-teal center
+        float bankDist = min(vUv.x, 1.0 - vUv.x) * 2.0; // 0 at shore, 1 at center
+        float depthNoise = (vn(p * 0.18) - 0.5) * 0.14;
+        float effDepth = clamp(bankDist + depthNoise, 0.0, 1.0);
+
+        vec3 bodyCol = mix(uBankMud, uShallowWater, smoothstep(0.0, 0.24, effDepth));
+        bodyCol = mix(bodyCol, uMidWater, smoothstep(0.22, 0.62, effDepth));
+        bodyCol = mix(bodyCol, uDeepWater, smoothstep(0.58, 0.96, effDepth));
+
+        float reflAmt = clamp(0.11 + 0.44 * fres, 0.0, 0.54) * smoothstep(0.04, 0.26, bankDist);
+        vec3 waterCol = mix(bodyCol, reflSky, reflAmt);
+
+        // Gentle sun shimmer along slow current ripples
+        vec3 H = normalize(normalize(uSunDir) + V);
+        float spec = pow(max(dot(N, H), 0.0), 38.0);
+        float toonSparkle = smoothstep(0.38, 0.50, spec) * 0.40 + smoothstep(0.72, 0.82, spec) * 0.30;
+        waterCol += vec3(1.0, 0.95, 0.82) * toonSparkle * 0.42 * smoothstep(0.10, 0.35, bankDist);
+
+        // Subtle drifting downstream current streaks & soft muddy-bank ripple foam
+        float streakNoise = vn(vec2(vUv.x * 11.0, vUv.y * 2.4 - uTime * 0.28));
+        float streak = smoothstep(0.66, 0.80, streakNoise) * 0.20 * smoothstep(0.16, 0.52, bankDist);
+        float shoreFoam = (1.0 - smoothstep(0.02, 0.11, bankDist + ripple * 0.05)) * 0.36;
+        waterCol = mix(waterCol, uFoamColor, clamp(shoreFoam + streak, 0.0, 0.55));
+
+        // Moving cloud shadow matching terrain
+        waterCol *= mix(vec3(1.0), vec3(0.68, 0.75, 0.88), cloudK(p));
+
+        // Distance fog blend
+        float camDist = length(cameraPosition - vWorldPos);
+        float fogF = smoothstep(uFogNear, uFogFar, camDist);
+        waterCol = mix(waterCol, uFogColor, fogF);
+
+        float edgeAlpha = mix(0.0, 0.95, smoothstep(0.0, 0.16, bankDist));
+        float alpha = edgeAlpha * clamp(vFade, 0.0, 1.0);
+        if (alpha < 0.01) discard;
+        gl_FragColor = vec4(waterCol, alpha);
+      }
+    `,
+  });
+}
+
+/**
+ * Shallow, still, muddy-brown flooded rice paddy water with subtle sky & rice-stalk reflections.
+ */
+export function createPaddyWaterMaterial(
+  uTime: { value: number },
+  uSunDir: { value: THREE.Vector3 },
+): THREE.ShaderMaterial {
+  return new THREE.ShaderMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    uniforms: {
+      uTime,
+      uSunDir,
+      uSkyHor: { value: col("#d5eaf5") },
+      uSkyMid: { value: col("#6bb2ea") },
+      uMudDark: { value: col("#4d3e2c") },
+      uMudLight: { value: col("#705d42") },
+      uRiceRefl: { value: col("#5d7536") },
+      uFogColor: { value: col("#cfe6f3") },
+      uFogNear: { value: 140.0 },
+      uFogFar: { value: 680.0 },
     },
     vertexShader: `
       varying vec3 vWorldPos;
@@ -460,8 +573,8 @@ export function createReflectiveWaterMaterial(
     fragmentShader: `
       uniform float uTime;
       uniform vec3 uSunDir;
-      uniform vec3 uSkyTop, uSkyMid, uSkyHor;
-      uniform vec3 uDeepWater, uShallowWater, uFoamColor;
+      uniform vec3 uSkyHor, uSkyMid;
+      uniform vec3 uMudDark, uMudLight, uRiceRefl;
       uniform vec3 uFogColor;
       uniform float uFogNear, uFogFar;
       varying vec3 vWorldPos;
@@ -470,48 +583,39 @@ export function createReflectiveWaterMaterial(
 
       void main() {
         vec2 p = vWorldPos.xz;
-        // Gentle downstream ripples
-        float r1 = vn(p * vec2(0.45, 0.28) + vec2(0.0, uTime * 0.55));
-        float r2 = vn(p * vec2(1.15, 0.85) - vec2(uTime * 0.22, -uTime * 0.85));
-        float ripple = (r1 * 0.62 + r2 * 0.38) - 0.5;
+        // Still water: only the faintest slow breeze shimmer
+        float s1 = vn(p * 0.9 + vec2(uTime * 0.05, -uTime * 0.04));
+        float s2 = vn(p * 2.1 - vec2(uTime * 0.04, uTime * 0.03));
+        float shimmer = (s1 * 0.6 + s2 * 0.4) - 0.5;
 
-        vec3 N = normalize(vec3(ripple * 0.26, 1.0, ripple * 0.22));
+        vec3 N = normalize(vec3(shimmer * 0.05, 1.0, shimmer * 0.05));
         vec3 V = normalize(cameraPosition - vWorldPos);
-        vec3 R = reflect(-V, N);
-
-        // Fresnel sky reflection
         float fres = pow(1.0 - clamp(dot(N, V), 0.0, 1.0), 2.4);
-        float rh = clamp(R.y, 0.0, 1.0);
-        vec3 reflSky = mix(uSkyHor, uSkyMid, smoothstep(0.0, 0.22, rh));
-        reflSky = mix(reflSky, uSkyTop, smoothstep(0.22, 0.78, rh));
 
-        // Bank-to-center depth profile from vUv.x in [0..1]
-        float bankDist = min(vUv.x, 1.0 - vUv.x) * 2.0; // 0 at shore, 1 at center
-        vec3 bodyCol = mix(uShallowWater, uDeepWater, smoothstep(0.05, 0.68, bankDist));
-        vec3 waterCol = mix(bodyCol, reflSky, clamp(0.28 + 0.62 * fres, 0.0, 0.88));
+        // Shallow warm muddy-brown bed with organic silt patches
+        float silt = vn(p * 0.42);
+        vec3 mudCol = mix(uMudDark, uMudLight, smoothstep(0.25, 0.78, silt));
 
-        // Stylized toon sun sparkle bands
+        // Subtle reflection of standing rice stalks in the still muddy water
+        float stalkRefl = smoothstep(0.32, 0.72, vn(p * 1.65 + vec2(0.0, shimmer * 0.25)));
+        vec3 waterCol = mix(mudCol, uRiceRefl, stalkRefl * 0.42);
+
+        // Muted sky sheen at grazing angles
+        vec3 softSky = mix(uSkyHor, uSkyMid, 0.35);
+        waterCol = mix(waterCol, softSky, clamp(0.08 + 0.34 * fres, 0.0, 0.40));
+
+        // Faint warm sunlit glint
         vec3 H = normalize(normalize(uSunDir) + V);
         float spec = pow(max(dot(N, H), 0.0), 48.0);
-        float toonSparkle = smoothstep(0.32, 0.42, spec) * 0.55 + smoothstep(0.68, 0.76, spec) * 0.45;
-        waterCol += vec3(1.0, 0.96, 0.84) * toonSparkle * 0.65;
+        waterCol += vec3(1.0, 0.95, 0.80) * smoothstep(0.55, 0.75, spec) * 0.18;
 
-        // Painted shoreline foam & subtle mid-stream ripple streaks
-        float shoreWave = bankDist + ripple * 0.09;
-        float foam = 1.0 - smoothstep(0.03, 0.14, shoreWave);
-        float streak = smoothstep(0.42, 0.47, ripple + 0.16) * 0.22 * smoothstep(0.15, 0.5, bankDist);
-        waterCol = mix(waterCol, uFoamColor, clamp(foam * 0.78 + streak, 0.0, 0.88));
-
-        // Moving cloud shadow matching terrain
-        waterCol *= mix(vec3(1.0), vec3(0.66, 0.74, 0.92), cloudK(p));
-
-        // Distance fog blend
+        // Moving cloud shadow & distance fog
+        waterCol *= mix(vec3(1.0), vec3(0.70, 0.76, 0.88), cloudK(p));
         float camDist = length(cameraPosition - vWorldPos);
         float fogF = smoothstep(uFogNear, uFogFar, camDist);
         waterCol = mix(waterCol, uFogColor, fogF);
 
-        float alpha = mix(0.76, 0.94, smoothstep(0.0, 0.28, bankDist));
-        gl_FragColor = vec4(waterCol, alpha);
+        gl_FragColor = vec4(waterCol, 0.88);
       }
     `,
   });
@@ -643,6 +747,7 @@ export interface PainterlyMaterialKit {
     ground: THREE.MeshToonMaterial;
     cobble: THREE.MeshToonMaterial;
     water: THREE.ShaderMaterial;
+    paddyWater: THREE.ShaderMaterial;
   };
   uvScales: Record<string, number>;
   getColorToonMaterial: (hex: string) => THREE.MeshToonMaterial;
@@ -712,6 +817,7 @@ export function createPainterlyMaterialKit(): PainterlyMaterialKit {
     ground: toon({ vertexColors: true }),
     cobble: toon({}),
     water: createReflectiveWaterMaterial(uTime, uSunDir),
+    paddyWater: createPaddyWaterMaterial(uTime, uSunDir),
   };
 
   const colorCache = new Map<string, THREE.MeshToonMaterial>();

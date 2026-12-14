@@ -752,6 +752,43 @@ function hashUnitFloat(seed: number, ix: number, iy: number, salt: number): numb
   return h / 4294967296.0;
 }
 
+/** Smooth a river LineString with Catmull-Rom interpolation so bends meander naturally. */
+function smoothRiverPolyline2D(rawPts: number[][], stepM: number): Array<[number, number]> {
+  if (rawPts.length < 2) {
+    return rawPts.map((p) => [p[0], p[1]]);
+  }
+  const out: Array<[number, number]> = [];
+  const n = rawPts.length;
+  for (let i = 0; i < n - 1; i++) {
+    const p0 = rawPts[Math.max(0, i - 1)];
+    const p1 = rawPts[i];
+    const p2 = rawPts[i + 1];
+    const p3 = rawPts[Math.min(n - 1, i + 2)];
+    const segLen = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+    const steps = Math.max(1, Math.ceil(segLen / stepM));
+    for (let s = 0; s < steps; s++) {
+      const u = s / steps;
+      const u2 = u * u;
+      const u3 = u2 * u;
+      const x =
+        0.5 *
+        (2 * p1[0] +
+          (-p0[0] + p2[0]) * u +
+          (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * u2 +
+          (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * u3);
+      const y =
+        0.5 *
+        (2 * p1[1] +
+          (-p0[1] + p2[1]) * u +
+          (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * u2 +
+          (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * u3);
+      out.push([x, y]);
+    }
+  }
+  out.push([rawPts[n - 1][0], rawPts[n - 1][1]]);
+  return out;
+}
+
 interface RiverSegment2D {
   x0: number;
   y0: number;
@@ -812,7 +849,8 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
       inst.definition_id && inst.definition_version
         ? defByKey.get(`${inst.definition_id}@${inst.definition_version}`)
         : undefined;
-    const pts = inst.geometry.coordinates as number[][];
+    const rawPts = inst.geometry.coordinates as number[][];
+    const pts = smoothRiverPolyline2D(rawPts, 6.0);
     const rawWidth = getPlainField(inst, defn, ["channel_width_m", "width_m", "width"]);
     const widthM = typeof rawWidth === "number" && rawWidth > 0 ? rawWidth : cfg.defaultRiverWidthM;
     const maxDepthM = Math.min(cfg.riverBedMaxDepthM, widthM * cfg.riverBedDepthFactor);
@@ -1594,32 +1632,21 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
 
     // --- A. SURFACE WATER (River Strip seated inside carved banks) ---
     if (roles.has("surface_water") && inst.geometry.geometry_type === "LineString") {
-      const pts = inst.geometry.coordinates as number[][];
-      if (pts.length >= 2) {
+      const rawPts = inst.geometry.coordinates as number[][];
+      if (rawPts.length >= 2) {
         const rawWidth = getPlainField(inst, defn, ["channel_width_m", "width_m", "width"]);
         const widthM =
           typeof rawWidth === "number" && rawWidth > 0 ? rawWidth : cfg.defaultRiverWidthM;
         const halfW = widthM * 0.5;
         const maxDepthM = Math.min(cfg.riverBedMaxDepthM, widthM * cfg.riverBedDepthFactor);
 
-        const dense: Array<[number, number]> = [];
-        for (let i = 0; i < pts.length - 1; i++) {
-          const [x0, y0] = pts[i];
-          const [x1, y1] = pts[i + 1];
-          const segLen = Math.hypot(x1 - x0, y1 - y0);
-          const steps = Math.max(1, Math.ceil(segLen / 5.0));
-          for (let s = 0; s < steps; s++) {
-            const t = s / steps;
-            dense.push([x0 + (x1 - x0) * t, y0 + (y1 - y0) * t]);
-          }
-        }
-        dense.push([pts[pts.length - 1][0], pts[pts.length - 1][1]]);
+        const dense: Array<[number, number]> = smoothRiverPolyline2D(rawPts, 5.0);
 
         const waterZAt = (wx: number, wy: number): number => {
           const uncarvedZ = sampleUnmodifiedTerrainZ(wx, wy);
           if (uncarvedZ === null) return cfg.riverSurfaceOffsetM;
           if (!elevLayer) return uncarvedZ + cfg.riverSurfaceOffsetM;
-          return uncarvedZ - maxDepthM * 0.34 * vExag;
+          return uncarvedZ - maxDepthM * 0.44 * vExag;
         };
 
         const centerline3D: Vec3[] = dense.map(([wx, wy]) => [wx, wy, waterZAt(wx, wy)]);

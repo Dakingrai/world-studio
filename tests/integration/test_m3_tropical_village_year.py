@@ -452,7 +452,7 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
         )
     )
 
-    # Tropical river
+    # Tropical river: meandering lowland river crossing both south (y=0) and north (y=256) map edges
     bus.execute(
         CreateInstanceCommand(
             world_id=wid,
@@ -461,7 +461,17 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
             name="Emerald Bend River",
             geometry=PlanarGeometry(
                 geometry_type=GeometryType.LINESTRING,
-                coordinates=[[18.0, 4.0], [22.0, 128.0], [18.0, 252.0]],
+                coordinates=[
+                    [14.0, 0.0],
+                    [11.0, 28.0],
+                    [16.5, 62.0],
+                    [11.5, 96.0],
+                    [17.0, 130.0],
+                    [11.0, 168.0],
+                    [16.5, 206.0],
+                    [12.5, 234.0],
+                    [17.0, 256.0],
+                ],
             ),
             properties={"channel_width_m": 16.0},
         )

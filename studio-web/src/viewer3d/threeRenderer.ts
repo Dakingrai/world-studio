@@ -457,6 +457,8 @@ export class ThreeVillageRenderer {
     this.fog.far = far;
     this.kit.materials.water.uniforms.uFogNear.value = near;
     this.kit.materials.water.uniforms.uFogFar.value = far;
+    this.kit.materials.paddyWater.uniforms.uFogNear.value = near;
+    this.kit.materials.paddyWater.uniforms.uFogFar.value = far;
   }
 
   setViewportSize(widthPx: number, heightPx: number): void {
@@ -573,12 +575,14 @@ export class ThreeVillageRenderer {
     );
     if (cobbleMesh) this.staticWorldGroup.add(cobbleMesh);
 
-    // Reflective river water & bank boulders
+    // Natural lowland river water, horizon continuation, tapered interior ends, banks & reeds
     const riverGroup = buildRiverWaterAndBanks(
       sceneData.placedAssets.rivers,
       this.kit,
       terrainBundle.sampleWorldGroundZ,
       opts.prngSeed,
+      terrainBundle.authoredBounds,
+      opts.showAmbientFlora,
     );
     this.staticWorldGroup.add(riverGroup);
 
@@ -891,6 +895,9 @@ export class ThreeVillageRenderer {
     this.kit.materials.water.uniforms.uSkyMid.value.copy(skyMid);
     this.kit.materials.water.uniforms.uSkyHor.value.copy(skyHor);
     this.kit.materials.water.uniforms.uFogColor.value.copy(skyHor);
+    this.kit.materials.paddyWater.uniforms.uSkyMid.value.copy(skyMid);
+    this.kit.materials.paddyWater.uniforms.uSkyHor.value.copy(skyHor);
+    this.kit.materials.paddyWater.uniforms.uFogColor.value.copy(skyHor);
 
     this.scene.background = skyHor;
     this.fog.color.copy(skyHor);

@@ -73,9 +73,9 @@ export const DEFAULT_VIEWER_CONFIG: ViewerPresentationConfig = {
   walkingEyeHeightM: 1.78,
   defaultRiverWidthM: 12.0,
   riverSurfaceOffsetM: 0.25,
-  riverBedDepthFactor: 0.11,
-  riverBedMaxDepthM: 2.2,
-  riverBankBlendFactor: 0.9,
+  riverBedDepthFactor: 0.16,
+  riverBedMaxDepthM: 2.8,
+  riverBankBlendFactor: 0.85,
   riverWaterColor: [0.16, 0.56, 0.74, 0.86],
   unchartedGridColor: [0.16, 0.19, 0.23, 1.0],
   materials: {
