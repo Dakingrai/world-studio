@@ -1,5 +1,25 @@
 # World Studio — Vision & Design Philosophy
 
+## The First Rule: The World Comes First
+
+The biggest risk to this project is not technical scalability or computational cost. It is spending so much time developing the infrastructure that I never get to enjoy the world itself.
+
+* Time in the world comes first. Build what is found missing while living in, exploring, and shaping the world.
+* Measure progress through experience. Each development milestone should produce something that can be seen, felt, explored, or experienced in the world. Prolonged infrastructure-only development is a warning sign.
+* Enjoyment does not require progress. Spending time observing, exploring, or simply enjoying the world is itself a worthwhile outcome.
+* When in doubt between more foundation and more world, choose more world.
+
+The world is the lifelong project. The software is merely the tool that helps bring it to life.
+
+## The World Is the Interface
+
+The primary website should be the world itself, not a dashboard for managing it. Opening the application should feel like visiting a place rather than operating a simulation.
+
+* The 3D world is the default experience. Technical controls, schemas, simulation rules, administrative tools and debugging belong in a separate Studio workspace.
+* The distinction between experiencing the world and engineering it should be reflected in the interface itself.
+* Where possible, creative interactions should happen directly within the world, while underlying configuration remains accessible through the Studio.
+* Both interfaces operate on the same authoritative backend and persistent world.
+
 ## 1. Vision
 
 **World Studio** is a personal, local-first, extensible worldbuilding platform designed to be progressively developed and used over a 10–15 year horizon.

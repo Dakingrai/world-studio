@@ -43,6 +43,9 @@ interface DecodedSnapshotView {
 
 interface Explore3DWorkspaceProps {
   world: WorldRecord;
+  worlds?: WorldRecord[];
+  onSelectWorld?: (worldId: string) => void;
+  onEnterStudio?: () => void;
   clock: WorldClockState | null;
   calendar: CalendarReadout | null;
   activeChunks: Set<string>;
@@ -87,6 +90,9 @@ function decodeSnapshotLayers(raw: SnapshotWorldState): DecodedSnapshotView {
 
 export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   world,
+  worlds,
+  onSelectWorld,
+  onEnterStudio,
   clock,
   calendar,
   activeChunks,
@@ -124,6 +130,8 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [explainTrace, setExplainTrace] = useState<ExplainTrace | null>(null);
   const [webglError, setWebglError] = useState<string | null>(null);
+  const [showDisplayPopover, setShowDisplayPopover] = useState(false);
+  const [showTimePopover, setShowTimePopover] = useState(false);
 
   // Strictly read-only historical snapshot inspection state (NEVER mutates live world!)
   const [snapshots, setSnapshots] = useState<SnapshotSummary[]>([]);
@@ -450,538 +458,489 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   };
 
   return (
-    <div className="viewer3d-layout" data-testid="explore3d-workspace">
-      {/* READ-ONLY HISTORICAL SNAPSHOT BANNER (ADR-006: Never mutates live world!) */}
-      {viewingSnapshot && (
-        <div className="viewer3d-snapshot-banner" data-testid="v3d-viewing-snapshot-banner">
-          <div className="inline-row" style={{ gap: 10 }}>
-            <span className="badge badge-pinned">READ-ONLY PAST VIEW</span>
-            <strong>Viewing snapshot: {viewingSnapshot.raw.snapshot.label}</strong>
-            <span className="muted mono">
-              (Snapshot Tick {viewingSnapshot.raw.snapshot.world_tick} • Live World stays at Tick{" "}
-              {clock?.current_tick ?? 0})
-            </span>
+    <div className="world-experience-root" data-testid="explore3d-workspace">
+      {/* FULL-BLEED 100vw × 100vh PAINTERLY 3D WORLD */}
+      <div ref={containerRef} className="world-canvas-stage">
+        {webglError && (
+          <div className="error-banner" style={{ margin: 24, position: "relative", zIndex: 20 }}>
+            3D Viewer Error: {webglError}
           </div>
-          <button
-            type="button"
-            className="primary"
-            data-testid="v3d-return-live-btn"
-            onClick={() => {
-              setViewingSnapshot(null);
-              setExplainTrace(null);
-            }}
-          >
-            Return to Live World (Tick {clock?.current_tick ?? 0})
-          </button>
-        </div>
-      )}
+        )}
+        <canvas
+          ref={canvasRef}
+          data-testid="v3d-webgl-canvas"
+          className="viewer3d-canvas"
+          style={{ display: webglError ? "none" : "block" }}
+          onPointerDown={handlePointerDown}
+          onPointerUp={handlePointerUp}
+        />
 
-      {/* TOP 3D TIMELINE & DAY / SEASON SLIDER BAR */}
-      <div className="viewer3d-timebar">
-        <div className="viewer3d-time-controls">
-          <button
-            type="button"
-            className={isPlayingClock ? "primary" : ""}
-            disabled={isViewingPast}
-            data-testid="v3d-play-pause-btn"
-            onClick={onTogglePlayClock}
-            title={isViewingPast ? "Return to Live World to advance clock" : undefined}
-          >
-            {isPlayingClock ? "⏸ Pause" : "▶ Play"}
-          </button>
-          <button
-            type="button"
-            disabled={isViewingPast || clockBusy || isPlayingClock}
-            data-testid="v3d-step-day-btn"
-            onClick={() => void onAdvanceClock({ ticks: calendarMeta.ticksPerDay })}
-          >
-            +1 Day
-          </button>
-          <button
-            type="button"
-            disabled={
-              isViewingPast ||
-              clockBusy ||
-              isPlayingClock ||
-              effectiveCalendar?.epistemic_state !== "derived" ||
-              !effectiveCalendar?.active_season_id
-            }
-            data-testid="v3d-next-season-btn"
-            onClick={() => void onAdvanceClock({ until: "next_season" })}
-          >
-            Next Season ⏭
-          </button>
-          <div className="viewer3d-date-pill mono" data-testid="v3d-calendar-pill">
-            {effectiveCalendar?.epistemic_state === "derived" ? (
-              <>
-                Yr {effectiveCalendar.year}, Day {effectiveCalendar.day_of_year}
-                {effectiveCalendar.active_season_name
-                  ? ` • ${effectiveCalendar.active_season_name}`
-                  : ""}
-              </>
-            ) : (
-              <>Tick {effectiveClock?.current_tick ?? 0}</>
-            )}
-          </div>
-        </div>
-
-        {/* ORBITAL YEAR & SEASON SLIDER */}
-        <div className="viewer3d-season-scrubber">
-          <div className="viewer3d-season-track">
-            {calendarMeta.seasons.map((s, idx) => {
-              const leftPct = (s.start_day_of_year / calendarMeta.daysPerYear) * 100;
-              const widthPct = (s.duration_days / calendarMeta.daysPerYear) * 100;
-              return (
-                <div
-                  key={s.season_id}
-                  className="viewer3d-season-band"
-                  style={{
-                    left: `${leftPct}%`,
-                    width: `${widthPct}%`,
-                    background: SEASON_BAND_COLORS[idx % SEASON_BAND_COLORS.length],
-                  }}
-                  title={`${s.name} (Day ${s.start_day_of_year}–${s.start_day_of_year + s.duration_days})`}
-                >
-                  <span>{s.name}</span>
-                </div>
-              );
-            })}
-            <input
-              type="range"
-              aria-label="Orbital Day and Season Slider"
-              data-testid="v3d-orbital-day-slider"
-              className="viewer3d-range-overlay"
-              min={0}
-              max={Math.max(1, Math.floor(calendarMeta.daysPerYear - 1))}
-              step={1}
-              value={targetDaySlider}
-              disabled={isViewingPast || clockBusy || isPlayingClock}
-              onChange={(e) => setTargetDaySlider(Number(e.target.value))}
-            />
-          </div>
-          {deltaDaysFromSlider > 0 && !isViewingPast && (
-            <button
-              type="button"
-              className="primary"
-              disabled={clockBusy || isPlayingClock}
-              data-testid="v3d-jump-to-day-btn"
-              onClick={() =>
-                void onAdvanceClock({
-                  ticks: deltaDaysFromSlider * calendarMeta.ticksPerDay,
-                })
-              }
-            >
-              Advance +{deltaDaysFromSlider}d → Day {targetDaySlider}
-              {targetSeasonForSlider ? ` (${targetSeasonForSlider})` : ""}
-            </button>
-          )}
-        </div>
-
-        {/* TIME-OF-DAY SUN LIGHTING SLIDER & READ-ONLY PAST SNAPSHOT VIEWER */}
-        <div className="viewer3d-sun-controls">
-          <label className="inline-row" style={{ gap: 6, fontSize: 11 }}>
-            <span className="muted">
-              Sun {Math.floor(timeOfDayHours).toString().padStart(2, "0")}:
-              {Math.round((timeOfDayHours % 1) * 60)
-                .toString()
-                .padStart(2, "0")}
-            </span>
-            <input
-              type="range"
-              aria-label="Time of Day Sun Lighting"
-              data-testid="v3d-sun-slider"
-              min={5.5}
-              max={18.5}
-              step={0.25}
-              value={timeOfDayHours}
-              onChange={(e) => setTimeOfDayHours(Number(e.target.value))}
-              style={{ width: 88 }}
-            />
-          </label>
-          {snapshots.length > 0 && (
-            <select
-              aria-label="Inspect Historical Snapshot (Read-Only)"
-              data-testid="v3d-snapshot-view-select"
-              value={viewingSnapshot?.raw.snapshot.snapshot_id ?? ""}
-              disabled={snapshotLoading || clockBusy}
-              onChange={(e) => void handleSelectSnapshotView(e.target.value)}
-            >
-              <option value="">
-                Live World (Tick {clock?.current_tick ?? 0}) • {snapshots.length} Snapshots
-              </option>
-              {[...snapshots].reverse().map((s) => (
-                <option key={s.snapshot_id} value={s.snapshot_id}>
-                  View Snapshot: {s.label} (Tick {s.world_tick})
-                </option>
-              ))}
-            </select>
-          )}
-        </div>
-      </div>
-
-      {/* MAIN 3D VIEWPORT + OVERLAYS */}
-      <div className="viewer3d-stage-wrap">
-        <div ref={containerRef} className="viewer3d-canvas-container">
-          {webglError && (
-            <div className="error-banner" style={{ margin: 24 }}>
-              3D Viewer Error: {webglError}
-            </div>
-          )}
-          <canvas
-            ref={canvasRef}
-            data-testid="v3d-webgl-canvas"
-            className="viewer3d-canvas"
-            style={{ display: webglError ? "none" : "block" }}
-            onPointerDown={handlePointerDown}
-            onPointerUp={handlePointerUp}
-          />
-
-          {/* FLOATING STORAGE, CROP GROWTH & LANDMARK HUD BADGES */}
-          <div className="viewer3d-hud-layer">
-            {projectedLabels.map(({ entity, x, y }) => {
-              const isSelected = entity.instanceId === selectedEntityId;
-              return (
-                <button
-                  key={entity.instanceId}
-                  type="button"
-                  className={`viewer3d-floating-label kind-${entity.visualKind} ${isSelected ? "selected" : ""}`}
-                  style={{ left: `${x}px`, top: `${y}px` }}
-                  onClick={() => {
-                    setSelectedEntityId(entity.instanceId);
-                    setExplainTrace(null);
-                  }}
-                >
-                  <span className="v3d-label-title">{entity.name}</span>
-                  <span className="v3d-label-sub">{entity.subtitle}</span>
-                  {entity.storageRatio !== null && (
-                    <span className="v3d-mini-meter">
-                      <span
-                        className="v3d-mini-meter-fill storage"
-                        style={{ width: `${Math.round(entity.storageRatio * 100)}%` }}
-                      />
-                    </span>
-                  )}
-                  {entity.growthProgress !== null && (
-                    <span className="v3d-mini-meter">
-                      <span
-                        className="v3d-mini-meter-fill growth"
-                        style={{ width: `${Math.round(entity.growthProgress * 100)}%` }}
-                      />
-                    </span>
-                  )}
-                </button>
-              );
-            })}
-          </div>
-
-          {/* BOTTOM-LEFT PAINTERLY CAMERA & STYLE CONTROLS OVERLAY */}
-          <div className="viewer3d-toolbar-overlay">
-            {scene.cameraPresets.map((preset) => (
+        {/* FLOATING 3D ENTITY LABELS (only shown when selected or 3D Labels toggled on) */}
+        <div className="viewer3d-hud-layer">
+          {projectedLabels.map(({ entity, x, y }) => {
+            const isSelected = entity.instanceId === selectedEntityId;
+            return (
               <button
-                key={preset.id}
+                key={entity.instanceId}
                 type="button"
-                className={activePresetId === preset.id ? "primary" : ""}
-                data-testid={`v3d-cam-${preset.id}`}
+                className={`viewer3d-floating-label kind-${entity.visualKind} ${isSelected ? "selected" : ""}`}
+                style={{ left: `${x}px`, top: `${y}px` }}
                 onClick={() => {
-                  setActivePresetId(preset.id);
-                  rendererRef.current?.applyCameraPreset(preset, true);
+                  setSelectedEntityId(entity.instanceId);
+                  setExplainTrace(null);
                 }}
               >
-                {preset.label}
+                <span className="v3d-label-title">{entity.name}</span>
+                <span className="v3d-label-sub">{entity.subtitle}</span>
+                {entity.storageRatio !== null && (
+                  <span className="v3d-mini-meter">
+                    <span
+                      className="v3d-mini-meter-fill storage"
+                      style={{ width: `${Math.round(entity.storageRatio * 100)}%` }}
+                    />
+                  </span>
+                )}
+                {entity.growthProgress !== null && (
+                  <span className="v3d-mini-meter">
+                    <span
+                      className="v3d-mini-meter-fill growth"
+                      style={{ width: `${Math.round(entity.growthProgress * 100)}%` }}
+                    />
+                  </span>
+                )}
               </button>
-            ))}
-            <label className="v3d-chip-toggle">
-              <input
-                type="checkbox"
-                data-testid="v3d-painterly-filter-toggle"
-                checked={painterlyFilter}
-                onChange={(e) => setPainterlyFilter(e.target.checked)}
-              />
-              <span>Painterly filter</span>
-            </label>
-            <label className="v3d-chip-toggle">
-              <span>Saturation {saturation.toFixed(2)}</span>
-              <input
-                type="range"
-                data-testid="v3d-saturation-slider"
-                min={0.8}
-                max={1.9}
-                step={0.01}
-                value={saturation}
-                onChange={(e) => setSaturation(Number(e.target.value))}
-                style={{ width: 68 }}
-              />
-            </label>
-            <label className="v3d-chip-toggle">
-              <input
-                type="checkbox"
-                checked={showMoistureOverlay}
-                onChange={(e) => setShowMoistureOverlay(e.target.checked)}
-              />
-              <span>Seasonal Moisture</span>
-            </label>
-            <label
-              className="v3d-chip-toggle"
-              title="Deterministic client-side ambient flora — has no world identity, resource mass, or simulation effect"
-            >
-              <input
-                type="checkbox"
-                data-testid="v3d-ambient-flora-toggle"
-                checked={showAmbientFlora}
-                onChange={(e) => setShowAmbientFlora(e.target.checked)}
-              />
-              <span>Illustrative vegetation — not world state</span>
-            </label>
-            <label
-              className="v3d-chip-toggle"
-              title="Deterministic client-side daily rhythm driven by the Sun slider and existing relationships — no position or activity state is stored in the engine"
-            >
-              <input
-                type="checkbox"
-                data-testid="v3d-illustrative-routine-toggle"
-                checked={showIllustrativeRoutine}
-                onChange={(e) => setShowIllustrativeRoutine(e.target.checked)}
-              />
-              <span>Illustrative routine (not simulated)</span>
-            </label>
-            <label className="v3d-chip-toggle">
-              <input
-                type="checkbox"
-                checked={showLabels}
-                onChange={(e) => setShowLabels(e.target.checked)}
-              />
-              <span>3D Labels</span>
-            </label>
-            <span className="muted mono" style={{ fontSize: 11 }}>
-              WASD / Arrows: Walk • Drag: Orbit • Right-Drag: Pan • Scroll: Zoom
-            </span>
-          </div>
+            );
+          })}
         </div>
 
-        {/* RIGHT READ-ONLY 3D INSPECTOR SIDEBAR */}
-        <aside className="sidebar sidebar-right viewer3d-sidebar">
-          <section className="section-card">
-            <h3 className="section-title">
-              3D Scene Summary ({isViewingPast ? "Read-Only Snapshot" : "Painterly M4b Three.js"})
-            </h3>
-            <div className="inline-row">
-              <span className="muted">Mode</span>
-              {isViewingPast ? (
-                <span className="badge badge-pinned">
-                  Snapshot: {viewingSnapshot.raw.snapshot.label}
-                </span>
+        {/* READ-ONLY PAST SNAPSHOT BANNER (floating top-center when inspecting history) */}
+        {viewingSnapshot && (
+          <div className="world-snapshot-pill" data-testid="v3d-viewing-snapshot-banner">
+            <span className="world-pill-badge">Past View</span>
+            <span>{viewingSnapshot.raw.snapshot.label}</span>
+            <button
+              type="button"
+              className="world-pill-action primary"
+              data-testid="v3d-return-live-btn"
+              onClick={() => {
+                setViewingSnapshot(null);
+                setExplainTrace(null);
+              }}
+            >
+              Return to Live
+            </button>
+          </div>
+        )}
+
+        {/* TOP-LEFT FLOATING PLACE & TIME BAR */}
+        <div className="world-hud-top-left">
+          <div className="world-glass-pill world-place-pill">
+            {worlds && worlds.length > 1 && onSelectWorld ? (
+              <select
+                aria-label="Active World"
+                data-testid="world-selector"
+                className="world-select-clean"
+                value={world.world_id}
+                onChange={(e) => onSelectWorld(e.target.value)}
+              >
+                {worlds.map((w) => (
+                  <option key={w.world_id} value={w.world_id}>
+                    {w.name}
+                  </option>
+                ))}
+              </select>
+            ) : (
+              <span className="world-place-name">{world.name}</span>
+            )}
+            <span className="world-pill-sep" />
+            <button
+              type="button"
+              className="world-date-trigger"
+              data-testid="v3d-calendar-pill"
+              onClick={() => setShowTimePopover((v) => !v)}
+              title="Adjust orbital day, season, or inspect past snapshots"
+            >
+              {effectiveCalendar?.epistemic_state === "derived" ? (
+                <>
+                  Yr {effectiveCalendar.year}, Day {effectiveCalendar.day_of_year}
+                  {effectiveCalendar.active_season_name
+                    ? ` · ${effectiveCalendar.active_season_name}`
+                    : ""}
+                </>
               ) : (
-                <span className="badge badge-authored">Live World</span>
+                <>Tick {effectiveClock?.current_tick ?? 0}</>
+              )}
+            </button>
+            <span className="world-pill-sep" />
+            <button
+              type="button"
+              className={`world-icon-btn ${isPlayingClock ? "active" : ""}`}
+              disabled={isViewingPast}
+              data-testid="v3d-play-pause-btn"
+              onClick={onTogglePlayClock}
+              title={isPlayingClock ? "Pause world clock" : "Play world clock"}
+            >
+              {isPlayingClock ? "⏸" : "▶"}
+            </button>
+            <button
+              type="button"
+              className="world-text-btn"
+              disabled={isViewingPast || clockBusy || isPlayingClock}
+              data-testid="v3d-step-day-btn"
+              onClick={() => void onAdvanceClock({ ticks: calendarMeta.ticksPerDay })}
+            >
+              +1d
+            </button>
+            <button
+              type="button"
+              className="world-text-btn"
+              disabled={
+                isViewingPast ||
+                clockBusy ||
+                isPlayingClock ||
+                effectiveCalendar?.epistemic_state !== "derived" ||
+                !effectiveCalendar?.active_season_id
+              }
+              data-testid="v3d-next-season-btn"
+              onClick={() => void onAdvanceClock({ until: "next_season" })}
+            >
+              Next Season
+            </button>
+          </div>
+
+          {/* COLLAPSIBLE ORBITAL SEASON & SNAPSHOT POPOVER */}
+          {showTimePopover && (
+            <div className="world-glass-popover world-time-popover">
+              <div className="world-popover-label">Orbital Year & Seasons</div>
+              <div className="viewer3d-season-track" style={{ minWidth: 260 }}>
+                {calendarMeta.seasons.map((s, idx) => {
+                  const leftPct = (s.start_day_of_year / calendarMeta.daysPerYear) * 100;
+                  const widthPct = (s.duration_days / calendarMeta.daysPerYear) * 100;
+                  return (
+                    <div
+                      key={s.season_id}
+                      className="viewer3d-season-band"
+                      style={{
+                        left: `${leftPct}%`,
+                        width: `${widthPct}%`,
+                        background: SEASON_BAND_COLORS[idx % SEASON_BAND_COLORS.length],
+                      }}
+                      title={`${s.name} (Day ${s.start_day_of_year}–${s.start_day_of_year + s.duration_days})`}
+                    >
+                      <span>{s.name}</span>
+                    </div>
+                  );
+                })}
+                <input
+                  type="range"
+                  aria-label="Orbital Day and Season Slider"
+                  data-testid="v3d-orbital-day-slider"
+                  className="viewer3d-range-overlay"
+                  min={0}
+                  max={Math.max(1, Math.floor(calendarMeta.daysPerYear - 1))}
+                  step={1}
+                  value={targetDaySlider}
+                  disabled={isViewingPast || clockBusy || isPlayingClock}
+                  onChange={(e) => setTargetDaySlider(Number(e.target.value))}
+                />
+              </div>
+              {deltaDaysFromSlider > 0 && !isViewingPast && (
+                <button
+                  type="button"
+                  className="world-pill-action primary"
+                  disabled={clockBusy || isPlayingClock}
+                  data-testid="v3d-jump-to-day-btn"
+                  onClick={() =>
+                    void onAdvanceClock({
+                      ticks: deltaDaysFromSlider * calendarMeta.ticksPerDay,
+                    })
+                  }
+                >
+                  Advance +{deltaDaysFromSlider}d → Day {targetDaySlider}
+                  {targetSeasonForSlider ? ` (${targetSeasonForSlider})` : ""}
+                </button>
+              )}
+              {snapshots.length > 0 && (
+                <div style={{ display: "flex", flexDirection: "column", gap: 4, marginTop: 4 }}>
+                  <div className="world-popover-label">Read-Only Past Snapshots</div>
+                  <select
+                    aria-label="Inspect Historical Snapshot (Read-Only)"
+                    data-testid="v3d-snapshot-view-select"
+                    className="world-popover-select"
+                    value={viewingSnapshot?.raw.snapshot.snapshot_id ?? ""}
+                    disabled={snapshotLoading || clockBusy}
+                    onChange={(e) => void handleSelectSnapshotView(e.target.value)}
+                  >
+                    <option value="">
+                      Live World (Tick {clock?.current_tick ?? 0})
+                    </option>
+                    {[...snapshots].reverse().map((s) => (
+                      <option key={s.snapshot_id} value={s.snapshot_id}>
+                        {s.label} (Tick {s.world_tick})
+                      </option>
+                    ))}
+                  </select>
+                </div>
               )}
             </div>
-            <div className="inline-row">
-              <span className="muted">Active Chunks</span>
-              <span className="mono">{scene.stats.activeChunkCount}</span>
-            </div>
-            <div className="inline-row">
-              <span className="muted">Terrain Mesh</span>
-              <span className="mono">{scene.stats.terrainTriangles.toLocaleString()} tris</span>
-            </div>
-            <div className="inline-row">
-              <span className="muted">3D Entities</span>
-              <span className="mono">{scene.stats.entityCount}</span>
-            </div>
-            {showAmbientFlora && (
-              <div className="inline-row">
-                <span className="muted">Illustrative Vegetation (Not World State)</span>
-                <span className="mono">{scene.stats.ambientFloraCount}</span>
-              </div>
-            )}
-            {scene.stats.unknownTerrainCellsSkipped > 0 && (
-              <div className="inline-row">
-                <span className="muted">Uncharted Cells Masked</span>
-                <span className="badge badge-unknown">{scene.stats.unknownTerrainCellsSkipped}</span>
-              </div>
-            )}
-          </section>
+          )}
+        </div>
 
-          {/* STORAGE & FIELD QUICK MONITOR */}
-          <section className="section-card">
-            <h3 className="section-title">Storage & Crop Growth</h3>
-            {scene.pickables
-              .filter((p) => p.visualKind === "storage" || p.visualKind === "field")
-              .map((p) => (
-                <div
-                  key={p.instanceId}
-                  className="v3d-monitor-row"
+        {/* TOP-RIGHT STUDIO ENTRY BUTTON */}
+        {onEnterStudio && (
+          <div className="world-hud-top-right">
+            <button
+              type="button"
+              className="world-studio-entry-btn"
+              data-testid="enter-studio-btn"
+              onClick={onEnterStudio}
+              title="Open World Studio (Geography, Environment, Ecology, Rules & Administration)"
+            >
+              <svg
+                width="15"
+                height="15"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="3" />
+                <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+              </svg>
+              <span>Studio</span>
+            </button>
+          </div>
+        )}
+
+        {/* FLOATING ON-CLICK ENTITY INSPECTOR CARD (only shown when user clicks something in-world) */}
+        {selectedInstance && selectedPickable && (
+          <aside className="world-entity-card" data-testid="v3d-selected-entity-card">
+            <div className="world-entity-card-header">
+              <div>
+                <div className="world-entity-card-title">{selectedInstance.name}</div>
+                <div className="world-entity-card-sub">{selectedPickable.subtitle}</div>
+              </div>
+              <button
+                type="button"
+                className="world-card-close"
+                aria-label="Close inspector"
+                onClick={() => {
+                  setSelectedEntityId(null);
+                  setExplainTrace(null);
+                }}
+              >
+                ×
+              </button>
+            </div>
+
+            {selectedPickable.visualKind === "inhabitant" && (
+              <div className="world-entity-note" data-testid="v3d-placement-provenance">
+                <span>
+                  {selectedPickable.placementKind === "authored"
+                    ? "Authored position"
+                    : "Illustrative placement"}
+                </span>
+                {selectedPickable.placementNote && (
+                  <p style={{ margin: "3px 0 0", opacity: 0.78 }}>{selectedPickable.placementNote}</p>
+                )}
+              </div>
+            )}
+
+            <div className="world-entity-props">
+              {Object.entries(selectedInstance.properties).map(([fname, pv]) => {
+                const fspec = selectedArchetype?.spec.instance_fields.find((f) => f.name === fname);
+                const canExplain =
+                  !isViewingPast &&
+                  (Boolean(fspec?.derived_by_rule) || Boolean(pv.producing_rule_id));
+                return (
+                  <div key={fname} className="world-entity-prop-row">
+                    <span className="world-entity-prop-label">{fspec?.label ?? fname}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span className="mono" style={{ fontSize: 12 }}>
+                        {typeof pv.value === "number"
+                          ? pv.value.toFixed(2).replace(/\.?0+$/, "")
+                          : pv.value == null
+                            ? "unknown"
+                            : String(pv.value)}
+                        {pv.si_unit && pv.si_unit !== "1" ? ` ${pv.si_unit}` : ""}
+                      </span>
+                      {canExplain && (
+                        <button
+                          type="button"
+                          className="world-mini-btn"
+                          onClick={async () => {
+                            const tr = await api.explainTarget(world.world_id, {
+                              target_kind: "instance_property",
+                              instance_id: selectedInstance.instance_id,
+                              field_name: fname,
+                            });
+                            setExplainTrace(tr);
+                          }}
+                        >
+                          Why?
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+
+            {explainTrace && !isViewingPast && (
+              <div style={{ marginTop: 8 }}>
+                <CausalExplanationPanel trace={explainTrace} onClose={() => setExplainTrace(null)} />
+              </div>
+            )}
+
+            {!isViewingPast && (
+              <div className="world-entity-card-actions">
+                <button
+                  type="button"
+                  className="world-pill-action"
+                  onClick={() => onJumpToEntity(selectedInstance.instance_id)}
+                >
+                  Open in Studio
+                </button>
+                <button
+                  type="button"
+                  className="world-pill-action"
+                  onClick={() =>
+                    onJumpTo2DMap(
+                      selectedPickable.labelAnchor[0],
+                      selectedPickable.labelAnchor[1],
+                    )
+                  }
+                >
+                  Show on Map
+                </button>
+              </div>
+            )}
+          </aside>
+        )}
+
+        {/* BOTTOM-CENTER FLOATING CAMERA, SUN & DISPLAY DOCK */}
+        <div className="world-hud-bottom">
+          {showDisplayPopover && (
+            <div className="world-glass-popover world-display-popover">
+              <label className="world-toggle-row">
+                <input
+                  type="checkbox"
+                  data-testid="v3d-painterly-filter-toggle"
+                  checked={painterlyFilter}
+                  onChange={(e) => setPainterlyFilter(e.target.checked)}
+                />
+                <span>Painterly filter</span>
+              </label>
+              <label className="world-toggle-row">
+                <span>Saturation {saturation.toFixed(2)}</span>
+                <input
+                  type="range"
+                  data-testid="v3d-saturation-slider"
+                  min={0.8}
+                  max={1.9}
+                  step={0.01}
+                  value={saturation}
+                  onChange={(e) => setSaturation(Number(e.target.value))}
+                  style={{ width: 92 }}
+                />
+              </label>
+              <label className="world-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={showMoistureOverlay}
+                  onChange={(e) => setShowMoistureOverlay(e.target.checked)}
+                />
+                <span>Seasonal moisture</span>
+              </label>
+              <label
+                className="world-toggle-row"
+                title="Deterministic client-side ambient flora — has no world identity, resource mass, or simulation effect"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="v3d-ambient-flora-toggle"
+                  checked={showAmbientFlora}
+                  onChange={(e) => setShowAmbientFlora(e.target.checked)}
+                />
+                <span>Illustrative vegetation — not world state</span>
+              </label>
+              <label
+                className="world-toggle-row"
+                title="Deterministic client-side daily rhythm driven by the Sun slider and existing relationships"
+              >
+                <input
+                  type="checkbox"
+                  data-testid="v3d-illustrative-routine-toggle"
+                  checked={showIllustrativeRoutine}
+                  onChange={(e) => setShowIllustrativeRoutine(e.target.checked)}
+                />
+                <span>Illustrative routine (not simulated)</span>
+              </label>
+              <label className="world-toggle-row">
+                <input
+                  type="checkbox"
+                  checked={showLabels}
+                  onChange={(e) => setShowLabels(e.target.checked)}
+                />
+                <span>3D labels</span>
+              </label>
+              <div className="world-controls-hint">
+                WASD / Arrows: Walk · Drag: Orbit · Right-Drag: Pan · Scroll: Zoom
+              </div>
+            </div>
+          )}
+
+          <div className="world-glass-pill world-bottom-dock">
+            <div className="world-cam-group">
+              {scene.cameraPresets.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className={`world-cam-btn ${activePresetId === preset.id ? "active" : ""}`}
+                  data-testid={`v3d-cam-${preset.id}`}
                   onClick={() => {
-                    setSelectedEntityId(p.instanceId);
-                    const anchor =
-                      rendererRef.current?.getLiveEntityAnchor(p.instanceId) ?? p.labelAnchor;
-                    rendererRef.current?.focusOnPoint(anchor, 22);
+                    setActivePresetId(preset.id);
+                    rendererRef.current?.applyCameraPreset(preset, true);
                   }}
                 >
-                  <div className="inline-row">
-                    <strong style={{ fontSize: 12 }}>{p.name}</strong>
-                    <span className="muted mono" style={{ fontSize: 11 }}>
-                      {p.storageRatio !== null
-                        ? `${Math.round(p.storageRatio * 100)}% full`
-                        : p.growthProgress !== null
-                          ? `${Math.round(p.growthProgress * 100)}% grown`
-                          : ""}
-                    </span>
-                  </div>
-                  <div className="muted" style={{ fontSize: 11 }}>
-                    {p.subtitle}
-                  </div>
-                  {(p.storageRatio !== null || p.growthProgress !== null) && (
-                    <div className="v3d-mini-meter" style={{ marginTop: 4 }}>
-                      <div
-                        className={`v3d-mini-meter-fill ${p.storageRatio !== null ? "storage" : "growth"}`}
-                        style={{
-                          width: `${Math.round((p.storageRatio ?? p.growthProgress ?? 0) * 100)}%`,
-                        }}
-                      />
-                    </div>
-                  )}
-                </div>
+                  {preset.label}
+                </button>
               ))}
-            {!scene.pickables.some(
-              (p) => p.visualKind === "storage" || p.visualKind === "field",
-            ) && <span className="muted">No storage or cultivated fields placed yet.</span>}
-          </section>
-
-          {/* SELECTED 3D ENTITY READ-ONLY INSPECTOR */}
-          <section className="section-card">
-            <h3 className="section-title">Selected 3D Entity</h3>
-            {!selectedInstance || !selectedPickable ? (
-              <p className="muted" style={{ margin: 0 }}>
-                Click any building, field, granary, tree, cart, or villager in the 3D scene (or its
-                floating badge) to inspect its properties.
-              </p>
-            ) : (
-              <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
-                <div className="inline-row">
-                  <strong>{selectedInstance.name}</strong>
-                  <span className="badge badge-authored">{selectedInstance.archetype_id}</span>
-                </div>
-                <span className="muted" style={{ fontSize: 11 }}>
-                  {selectedPickable.subtitle}
-                </span>
-                {selectedPickable.visualKind === "inhabitant" && (
-                  <div
-                    data-testid="v3d-placement-provenance"
-                    style={{
-                      padding: "5px 7px",
-                      borderRadius: 5,
-                      fontSize: 11,
-                      background: "var(--bg-panel)",
-                      border: "1px solid var(--border)",
-                    }}
-                  >
-                    <div className="inline-row">
-                      <span className="muted">Spatial Position</span>
-                      <span
-                        className={`badge ${
-                          selectedPickable.placementKind === "authored"
-                            ? "badge-authored"
-                            : "badge-unknown"
-                        }`}
-                      >
-                        {selectedPickable.placementKind === "authored"
-                          ? "Authored position"
-                          : "Illustrative placement"}
-                      </span>
-                    </div>
-                    {selectedPickable.placementNote && (
-                      <div className="muted" style={{ marginTop: 3 }}>
-                        {selectedPickable.placementNote}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
-                  {Object.entries(selectedInstance.properties).map(([fname, pv]) => {
-                    const fspec = selectedArchetype?.spec.instance_fields.find(
-                      (f) => f.name === fname,
-                    );
-                    const canExplain =
-                      !isViewingPast &&
-                      (Boolean(fspec?.derived_by_rule) || Boolean(pv.producing_rule_id));
-                    return (
-                      <div
-                        key={fname}
-                        style={{
-                          padding: "5px 6px",
-                          background: "var(--bg-panel)",
-                          borderRadius: 5,
-                          border: "1px solid var(--border)",
-                        }}
-                      >
-                        <div className="inline-row">
-                          <span className="mono" style={{ fontSize: 11 }}>
-                            {fspec?.label ?? fname}
-                          </span>
-                          <span className={`badge badge-${pv.epistemic_state}`}>
-                            {pv.epistemic_state}
-                          </span>
-                        </div>
-                        <div className="inline-row" style={{ marginTop: 2 }}>
-                          <span className="mono" style={{ fontSize: 12 }}>
-                            {typeof pv.value === "number"
-                              ? pv.value.toFixed(3).replace(/\.?0+$/, "")
-                              : pv.value == null
-                                ? "unknown"
-                                : String(pv.value)}
-                            {pv.si_unit && pv.si_unit !== "1" ? ` ${pv.si_unit}` : ""}
-                          </span>
-                          {canExplain && (
-                            <button
-                              type="button"
-                              style={{ padding: "2px 6px", fontSize: 10 }}
-                              onClick={async () => {
-                                const tr = await api.explainTarget(world.world_id, {
-                                  target_kind: "instance_property",
-                                  instance_id: selectedInstance.instance_id,
-                                  field_name: fname,
-                                });
-                                setExplainTrace(tr);
-                              }}
-                            >
-                              Explain
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {!isViewingPast && (
-                  <div className="inline-row">
-                    <button
-                      type="button"
-                      onClick={() => onJumpToEntity(selectedInstance.instance_id)}
-                    >
-                      Open in Entities
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onJumpTo2DMap(
-                          selectedPickable.labelAnchor[0],
-                          selectedPickable.labelAnchor[1],
-                        )
-                      }
-                    >
-                      View on 2D Map
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
-          </section>
-
-          {explainTrace && !isViewingPast && (
-            <CausalExplanationPanel trace={explainTrace} onClose={() => setExplainTrace(null)} />
-          )}
-        </aside>
+            </div>
+            <span className="world-pill-sep" />
+            <label className="world-sun-inline">
+              <span>
+                ☀ {Math.floor(timeOfDayHours).toString().padStart(2, "0")}:
+                {Math.round((timeOfDayHours % 1) * 60)
+                  .toString()
+                  .padStart(2, "0")}
+              </span>
+              <input
+                type="range"
+                aria-label="Time of Day Sun Lighting"
+                data-testid="v3d-sun-slider"
+                min={5.5}
+                max={18.5}
+                step={0.25}
+                value={timeOfDayHours}
+                onChange={(e) => setTimeOfDayHours(Number(e.target.value))}
+                style={{ width: 82 }}
+              />
+            </label>
+            <span className="world-pill-sep" />
+            <button
+              type="button"
+              className={`world-cam-btn ${showDisplayPopover ? "active" : ""}`}
+              data-testid="v3d-display-popover-btn"
+              onClick={() => setShowDisplayPopover((v) => !v)}
+            >
+              Display
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   );

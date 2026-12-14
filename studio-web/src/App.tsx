@@ -26,10 +26,25 @@ import { chunkKey } from "./map/coords";
 import { base64ToBytes, decodeWsr1 } from "./map/wsr1";
 import { CatalogWorkspace } from "./workspaces/CatalogWorkspace";
 import { EntitiesWorkspace } from "./workspaces/EntitiesWorkspace";
+import { EnvironmentOverview } from "./workspaces/EnvironmentOverview";
 import { HistoryWorkspace } from "./workspaces/HistoryWorkspace";
 import { NotesWorkspace } from "./workspaces/NotesWorkspace";
 import { RulesWorkspace } from "./workspaces/RulesWorkspace";
 import { Explore3DWorkspace } from "./viewer3d/Explore3DWorkspace";
+
+export type AppSurface = "world" | "studio";
+
+export type StudioSection =
+  | "geography"
+  | "environment"
+  | "ecology"
+  | "inhabitants"
+  | "settlements"
+  | "technology"
+  | "cognition"
+  | "history"
+  | "rules"
+  | "notes";
 
 export type StudioTab =
   | "world"
@@ -47,7 +62,21 @@ export const App: React.FC = () => {
   const [clockState, setClockState] = useState<WorldClockState | null>(null);
   const [calendarReadout, setCalendarReadout] = useState<CalendarReadout | null>(null);
   const [undoState, setUndoState] = useState<UndoState | null>(null);
-  const [activeTab, setActiveTab] = useState<StudioTab>("world");
+  const [appSurface, setAppSurface] = useState<AppSurface>("world");
+  const [studioSection, setStudioSection] = useState<StudioSection>("environment");
+  const setActiveTab = useCallback((tab: StudioTab) => {
+    if (tab === "explore3d") {
+      setAppSurface("world");
+      return;
+    }
+    setAppSurface("studio");
+    if (tab === "world") setStudioSection("geography");
+    else if (tab === "catalog") setStudioSection("ecology");
+    else if (tab === "entities") setStudioSection("inhabitants");
+    else if (tab === "rules") setStudioSection("rules");
+    else if (tab === "history") setStudioSection("history");
+    else if (tab === "notes") setStudioSection("notes");
+  }, []);
 
   // Empty-workspace New World form
   const [newWorldName, setNewWorldName] = useState("");
@@ -537,15 +566,169 @@ export const App: React.FC = () => {
     );
   }
 
+  // Default Experience: "The World Is the Interface" — full-bleed 3D World!
+  if (appSurface === "world" && activeWorld) {
+    return (
+      <Explore3DWorkspace
+        world={activeWorld}
+        worlds={worlds}
+        onSelectWorld={(wid) => {
+          setActiveWorldId(wid);
+          setInspectedPoint(null);
+          setInspectionResult(null);
+        }}
+        onEnterStudio={() => {
+          setAppSurface("studio");
+        }}
+        clock={clockState}
+        calendar={calendarReadout}
+        activeChunks={activeChunks}
+        layers={layers}
+        archetypes={archetypes}
+        definitions={definitions}
+        singletons={singletons}
+        instances={instances}
+        relationships={relationships}
+        clockBusy={clockBusy}
+        isPlayingClock={isPlayingClock}
+        onTogglePlayClock={() => {
+          if (isPlayingClock) {
+            stopClockPlayback();
+          } else {
+            setTool("pan_inspect");
+            setIsPlayingClock(true);
+          }
+        }}
+        onPausePlayClock={stopClockPlayback}
+        onAdvanceClock={handleAdvanceClock}
+        onJumpToEntity={(instId) => {
+          setFocusedEntityId(instId);
+          setAppSurface("studio");
+          setStudioSection("inhabitants");
+        }}
+        onJumpTo2DMap={(xM, yM) => {
+          setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+          setAppSurface("studio");
+          setStudioSection("geography");
+        }}
+      />
+    );
+  }
+
+  const STUDIO_NAV: Array<{ id: StudioSection; label: string; badge?: string; icon: React.ReactNode }> = [
+    {
+      id: "geography",
+      label: "Geography",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <polygon points="1 6 1 22 8 18 16 22 23 18 23 2 16 6 8 2 1 6" />
+          <line x1="8" y1="2" x2="8" y2="18" />
+          <line x1="16" y1="6" x2="16" y2="22" />
+        </svg>
+      ),
+    },
+    {
+      id: "environment",
+      label: "Environment",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 2v2M4.93 4.93l1.41 1.41M20 12h2M17.66 6.34l1.41-1.41M15.5 13a4.5 4.5 0 0 0-8.66-1.5A3.5 3.5 0 0 0 6.5 18h9a3 3 0 0 0 0-5Z" />
+        </svg>
+      ),
+    },
+    {
+      id: "ecology",
+      label: "Ecology",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M12 22v-7" />
+          <path d="M17 15h-10l5-12 5 12Z" />
+          <path d="M19 19H5l3-4h8l3 4Z" />
+        </svg>
+      ),
+    },
+    {
+      id: "inhabitants",
+      label: "Inhabitants",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2" />
+          <circle cx="9" cy="7" r="4" />
+          <path d="M22 21v-2a4 4 0 0 0-3-3.87" />
+          <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+        </svg>
+      ),
+    },
+    {
+      id: "settlements",
+      label: "Settlements",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 10.5 12 3l9 7.5" />
+          <path d="M5 9.5V20h14V9.5" />
+          <path d="M9 20v-6h6v6" />
+        </svg>
+      ),
+    },
+    {
+      id: "technology",
+      label: "Technology",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76Z" />
+        </svg>
+      ),
+    },
+    {
+      id: "cognition",
+      label: "Cognition",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M9.5 2A2.5 2.5 0 0 1 12 4.5v15a2.5 2.5 0 0 1-4.96.44 2.5 2.5 0 0 1-2.96-3.08 3 3 0 0 1-.34-5.58 2.5 2.5 0 0 1 1.32-4.24 2.5 2.5 0 0 1 4.44-1.54Z" />
+          <path d="M14.5 2A2.5 2.5 0 0 0 12 4.5v15a2.5 2.5 0 0 0 4.96.44 2.5 2.5 0 0 0 2.96-3.08 3 3 0 0 0 .34-5.58 2.5 2.5 0 0 0-1.32-4.24 2.5 2.5 0 0 0-4.44-1.54Z" />
+        </svg>
+      ),
+    },
+    {
+      id: "history",
+      label: "History",
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 12a9 9 0 1 0 3-6.7L3 8" />
+          <path d="M3 3v5h5" />
+          <path d="M12 7v5l3 2" />
+        </svg>
+      ),
+    },
+    {
+      id: "rules",
+      label: "Rules",
+      badge: warnings.length > 0 ? String(warnings.length) : undefined,
+      icon: (
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+          <circle cx="12" cy="12" r="3" />
+          <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+        </svg>
+      ),
+    },
+  ];
+
   return (
-    <div className="studio-shell">
-      {/* GLOBAL STUDIO HEADER + FIVE WORKSPACES + NOTES NAVIGATION */}
-      <header className="topbar">
-        <div className="topbar-group">
-          <span className="brand-title">World Studio</span>
+    <div className="studio-shell studio-light-theme" data-testid="studio-workspace-shell">
+      {/* CLEAN LIGHT-MODE WORLD STUDIO HEADER */}
+      <header className="studio-topbar">
+        <div className="topbar-group" style={{ gap: 12 }}>
+          <div className="studio-brand">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3" />
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z" />
+            </svg>
+            <span className="studio-brand-title">World Studio</span>
+          </div>
           <select
             aria-label="Active World"
             data-testid="world-selector"
+            className="studio-world-select"
             value={activeWorldId ?? ""}
             onChange={(e) => {
               setActiveWorldId(e.target.value);
@@ -559,36 +742,15 @@ export const App: React.FC = () => {
               </option>
             ))}
           </select>
-          <button onClick={() => setShowCreateWorldModal(true)}>+ World</button>
+          <button type="button" className="studio-btn" onClick={() => setShowCreateWorldModal(true)}>
+            + World
+          </button>
         </div>
 
-        <nav className="workspace-tabs" aria-label="Studio Workspaces">
-          {(
-            [
-              ["world", "2D Map"],
-              ["explore3d", "3D View"],
-              ["catalog", `Catalog (${definitions.length})`],
-              ["entities", `Entities (${instances.length})`],
-              ["rules", warnings.length > 0 ? `Rules (${warnings.length} ⚠)` : "Rules"],
-              ["history", "History"],
-              ["notes", `Notes (${notes.length})`],
-            ] as Array<[StudioTab, string]>
-          ).map(([tabId, label]) => (
-            <button
-              key={tabId}
-              data-testid={`tab-${tabId}`}
-              className={`tab-btn ${activeTab === tabId ? "active" : ""}`}
-              onClick={() => setActiveTab(tabId)}
-            >
-              {label}
-            </button>
-          ))}
-        </nav>
-
-        <div className="topbar-group">
+        <div className="topbar-group" style={{ gap: 8 }}>
           <button
             type="button"
-            className={dirtyRuleCount > 0 ? "primary" : ""}
+            className={`studio-btn ${dirtyRuleCount > 0 ? "primary" : ""}`}
             disabled={recalcBusy}
             data-testid="topbar-recalculate-btn"
             onClick={() => void handleQuickRecalculate()}
@@ -596,13 +758,12 @@ export const App: React.FC = () => {
             {recalcBusy
               ? "Recalculating..."
               : dirtyRuleCount > 0
-                ? `Recalculate (${dirtyRuleCount} dirty)`
+                ? `Recalculate (${dirtyRuleCount})`
                 : "Recalculate"}
           </button>
-          <span className="muted mono" data-testid="event-seq-badge">
-            Events: {undoState?.last_event_seq ?? 0}
-          </span>
           <button
+            type="button"
+            className="studio-btn"
             data-testid="undo-button"
             disabled={!undoState || undoState.undo_stack.length === 0}
             onClick={handleUndo}
@@ -610,18 +771,86 @@ export const App: React.FC = () => {
             Undo ({undoState?.undo_stack.length ?? 0})
           </button>
           <button
+            type="button"
+            className="studio-btn"
             data-testid="redo-button"
             disabled={!undoState || undoState.redo_stack.length === 0}
             onClick={handleRedo}
           >
             Redo ({undoState?.redo_stack.length ?? 0})
           </button>
+          <span className="studio-admin-label" data-testid="event-seq-badge" title={`Events: ${undoState?.last_event_seq ?? 0}`}>
+            Administration
+          </span>
+          <button
+            type="button"
+            className="studio-enter-world-btn"
+            data-testid="enter-world-btn"
+            onClick={() => setAppSurface("world")}
+          >
+            Enter World →
+          </button>
         </div>
       </header>
 
-      {/* 1. WORLD WORKSPACE */}
-      {activeTab === "world" && (
-        <div className="workspace-body" data-testid="world-workspace">
+      {/* STUDIO BODY: LEFT DOMAIN RAIL + MAIN CONTENT */}
+      <div className="studio-body-layout">
+        <nav className="studio-left-nav" aria-label="World Studio Domains">
+          {STUDIO_NAV.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              data-testid={`studio-nav-${item.id}`}
+              className={`studio-nav-item ${studioSection === item.id ? "active" : ""}`}
+              onClick={() => setStudioSection(item.id)}
+            >
+              <span className="studio-nav-icon">{item.icon}</span>
+              <span className="studio-nav-label">{item.label}</span>
+              {item.badge && <span className="studio-nav-badge">{item.badge}</span>}
+            </button>
+          ))}
+          <div className="studio-nav-divider" />
+          <button
+            type="button"
+            data-testid="studio-nav-notes"
+            className={`studio-nav-item ${studioSection === "notes" ? "active" : ""}`}
+            onClick={() => setStudioSection("notes")}
+          >
+            <span className="studio-nav-icon">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z" />
+                <polyline points="14 2 14 8 20 8" />
+                <line x1="16" y1="13" x2="8" y2="13" />
+                <line x1="16" y1="17" x2="8" y2="17" />
+              </svg>
+            </span>
+            <span className="studio-nav-label">Notes</span>
+            {notes.length > 0 && <span className="studio-nav-count">{notes.length}</span>}
+          </button>
+        </nav>
+
+        <main className="studio-main-stage">
+          {/* ENVIRONMENT OVERVIEW (Default Studio Landing matching mockup) */}
+          {studioSection === "environment" && activeWorld && (
+            <EnvironmentOverview
+              world={activeWorld}
+              calendar={calendarReadout}
+              activeChunks={activeChunks}
+              layers={layers}
+              archetypes={archetypes}
+              singletons={singletons}
+              instances={instances}
+              onOpenGeography={() => setStudioSection("geography")}
+              onOpenFundamentals={() => {
+                setStudioSection("geography");
+                setShowFundamentals(true);
+              }}
+            />
+          )}
+
+          {/* GEOGRAPHY (2D Planar Spatial Workspace) */}
+          {studioSection === "geography" && (
+            <div className="workspace-body" data-testid="world-workspace">
           <aside className="sidebar">
             {errorBanner && <div className="error-banner">{errorBanner}</div>}
 
@@ -1679,44 +1908,8 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* 1B. M4a PLUGGABLE READ-ONLY 3D VIEWER WORKSPACE (ADR-006) */}
-      {activeTab === "explore3d" && activeWorld && (
-        <Explore3DWorkspace
-          world={activeWorld}
-          clock={clockState}
-          calendar={calendarReadout}
-          activeChunks={activeChunks}
-          layers={layers}
-          archetypes={archetypes}
-          definitions={definitions}
-          singletons={singletons}
-          instances={instances}
-          relationships={relationships}
-          clockBusy={clockBusy}
-          isPlayingClock={isPlayingClock}
-          onTogglePlayClock={() => {
-            if (isPlayingClock) {
-              stopClockPlayback();
-            } else {
-              setTool("pan_inspect");
-              setIsPlayingClock(true);
-            }
-          }}
-          onPausePlayClock={stopClockPlayback}
-          onAdvanceClock={handleAdvanceClock}
-          onJumpToEntity={(instId) => {
-            setFocusedEntityId(instId);
-            setActiveTab("entities");
-          }}
-          onJumpTo2DMap={(xM, yM) => {
-            setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
-            setActiveTab("world");
-          }}
-        />
-      )}
-
-      {/* 2. CATALOG WORKSPACE */}
-      {activeTab === "catalog" && activeWorldId && (
+      {/* ECOLOGY & TECHNOLOGY (Catalog / Archetypes / Definitions) */}
+      {(studioSection === "ecology" || studioSection === "technology") && activeWorldId && (
         <CatalogWorkspace
           worldId={activeWorldId}
           archetypes={archetypes}
@@ -1727,13 +1920,13 @@ export const App: React.FC = () => {
           onRefresh={refreshActive}
           onJumpToNotes={(targetKind, targetId) => {
             setNotesFilterTarget({ targetKind, targetId });
-            setActiveTab("notes");
+            setStudioSection("notes");
           }}
         />
       )}
 
-      {/* 3. ENTITIES WORKSPACE */}
-      {activeTab === "entities" && activeWorldId && (
+      {/* INHABITANTS & SETTLEMENTS (Entities & Relationships) */}
+      {(studioSection === "inhabitants" || studioSection === "settlements") && activeWorldId && (
         <EntitiesWorkspace
           worldId={activeWorldId}
           archetypes={archetypes}
@@ -1746,22 +1939,45 @@ export const App: React.FC = () => {
           onRefresh={refreshActive}
           onJumpToMap={(xM, yM) => {
             setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
-            setActiveTab("world");
+            setStudioSection("geography");
             void handleInspectPoint(xM, yM);
           }}
           onJumpToDefinition={(defId) => {
             setFocusedDefinitionId(defId);
-            setActiveTab("catalog");
+            setStudioSection("ecology");
           }}
           onJumpToNotes={(targetKind, targetId) => {
             setNotesFilterTarget({ targetKind, targetId });
-            setActiveTab("notes");
+            setStudioSection("notes");
           }}
         />
       )}
 
-      {/* 4. RULES WORKSPACE */}
-      {activeTab === "rules" && activeWorldId && (
+      {/* COGNITION (M5 Roadmap Boundary) */}
+      {studioSection === "cognition" && (
+        <div className="studio-editorial-page" data-testid="studio-cognition-overview">
+          <div className="studio-page-header">
+            <div>
+              <h1 className="studio-page-title">Cognition</h1>
+              <p className="studio-page-subtitle">
+                Subjective memory graphs &amp; tiered autonomous cognition (Milestone 5)
+              </p>
+            </div>
+          </div>
+          <div className="studio-info-card">
+            <h3>Not yet simulated</h3>
+            <p>
+              Inhabitants currently operate under deterministic M3 settlement mechanisms and
+              client-side illustrative routines. Per-inhabitant subjective memory, perception
+              filters, and tiered autonomous cognition (<code>rules → SLMs → LLMs</code>) under the{" "}
+              <em>Agent Proposes, World Engine Validates</em> contract arrive in Milestone 5.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* RULES WORKSPACE */}
+      {studioSection === "rules" && activeWorldId && (
         <RulesWorkspace
           worldId={activeWorldId}
           onAfterRecalculate={refreshActive}
@@ -1778,7 +1994,7 @@ export const App: React.FC = () => {
       )}
 
       {/* 5. HISTORY WORKSPACE */}
-      {activeTab === "history" && activeWorldId && (
+      {studioSection === "history" && activeWorldId && (
         <HistoryWorkspace
           worldId={activeWorldId}
           undoState={undoState}
@@ -1787,13 +2003,13 @@ export const App: React.FC = () => {
             const list = await api.listWorlds();
             setWorlds(list);
             setActiveWorldId(newId);
-            setActiveTab("world");
+            setAppSurface("world");
           }}
         />
       )}
 
       {/* 6. NOTES & REFERENCES WORKSPACE */}
-      {activeTab === "notes" && activeWorldId && activeWorld && (
+      {studioSection === "notes" && activeWorldId && activeWorld && (
         <NotesWorkspace
           worldId={activeWorldId}
           worldName={activeWorld.name}
@@ -1821,6 +2037,8 @@ export const App: React.FC = () => {
           }}
         />
       )}
+        </main>
+      </div>
     </div>
   );
 };
