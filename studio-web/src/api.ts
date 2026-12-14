@@ -155,6 +155,7 @@ export interface RelationshipRecord {
   target_kind: "world" | "definition" | "instance" | "rule";
   target_id: string;
   properties: Record<string, unknown>;
+  is_deleted?: boolean;
   created_event_seq: number;
   updated_event_seq: number;
 }

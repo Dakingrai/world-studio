@@ -24,6 +24,9 @@ export interface ViewerPresentationConfig {
   defaultVerticalExaggeration: number;
   defaultRiverWidthM: number;
   riverSurfaceOffsetM: number;
+  riverBedDepthFactor: number;
+  riverBedMaxDepthM: number;
+  riverBankBlendFactor: number;
   riverWaterColor: RGBA;
   unchartedGridColor: RGBA;
   materials: {
@@ -48,13 +51,25 @@ export interface ViewerPresentationConfig {
     maxHeightM: number;
     adultScaleAgeYr: number;
     coLocatedClusterSpacingM: number;
+    dwellingClearanceM: number;
+  };
+  ambientFlora: {
+    gridSpacingM: number;
+    minSuitability: number;
+    maxProbability: number;
+    exclusionMarginM: number;
+    treeHeightMinM: number;
+    treeHeightMaxM: number;
   };
 }
 
 export const DEFAULT_VIEWER_CONFIG: ViewerPresentationConfig = {
   defaultVerticalExaggeration: 1.35,
   defaultRiverWidthM: 12.0,
-  riverSurfaceOffsetM: 0.45,
+  riverSurfaceOffsetM: 0.25,
+  riverBedDepthFactor: 0.11,
+  riverBedMaxDepthM: 2.2,
+  riverBankBlendFactor: 0.9,
   riverWaterColor: [0.16, 0.56, 0.74, 0.86],
   unchartedGridColor: [0.16, 0.19, 0.23, 1.0],
   materials: {
@@ -91,6 +106,15 @@ export const DEFAULT_VIEWER_CONFIG: ViewerPresentationConfig = {
     maxHeightM: 1.78,
     adultScaleAgeYr: 17.0,
     coLocatedClusterSpacingM: 2.1,
+    dwellingClearanceM: 2.2,
+  },
+  ambientFlora: {
+    gridSpacingM: 16.0,
+    minSuitability: 0.42,
+    maxProbability: 0.48,
+    exclusionMarginM: 4.0,
+    treeHeightMinM: 4.2,
+    treeHeightMaxM: 7.8,
   },
 };
 

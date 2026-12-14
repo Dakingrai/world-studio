@@ -13,6 +13,7 @@ import {
   type ExplainTrace,
   type InstanceRecord,
   type RegisteredArchetype,
+  type RelationshipRecord,
   type SnapshotSummary,
   type SnapshotWorldState,
   type WorldClockState,
@@ -50,6 +51,7 @@ interface Explore3DWorkspaceProps {
   definitions: DefinitionRecord[];
   singletons: InstanceRecord[];
   instances: InstanceRecord[];
+  relationships: RelationshipRecord[];
   clockBusy: boolean;
   isPlayingClock: boolean;
   onTogglePlayClock: () => void;
@@ -93,6 +95,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   definitions,
   singletons,
   instances,
+  relationships,
   clockBusy,
   isPlayingClock,
   onTogglePlayClock,
@@ -111,6 +114,7 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     DEFAULT_VIEWER_CONFIG.defaultVerticalExaggeration,
   );
   const [showMoistureOverlay, setShowMoistureOverlay] = useState(true);
+  const [showAmbientFlora, setShowAmbientFlora] = useState(true);
   const [showLabels, setShowLabels] = useState(true);
   const [timeOfDayHours, setTimeOfDayHours] = useState(10.5);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
@@ -131,6 +135,10 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
   const effectiveDefinitions = viewingSnapshot ? viewingSnapshot.raw.definitions : definitions;
   const effectiveSingletons = viewingSnapshot ? viewingSnapshot.raw.singletons : singletons;
   const effectiveInstances = viewingSnapshot ? viewingSnapshot.raw.instances : instances;
+  const effectiveRelationships = viewingSnapshot
+    ? viewingSnapshot.raw.relationships
+    : relationships;
+  const effectiveSeed = effectiveClock?.prng_seed ?? world.prng_seed;
   const isViewingPast = viewingSnapshot !== null;
 
   // Reset past-snapshot view whenever active world switches
@@ -210,6 +218,9 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
         archetypes: effectiveArchetypes,
         definitions: effectiveDefinitions,
         instances: effectiveInstances,
+        relationships: effectiveRelationships,
+        prngSeed: effectiveSeed,
+        showAmbientFlora,
         verticalExaggeration,
         showMoistureOverlay,
       }),
@@ -220,6 +231,9 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
       effectiveArchetypes,
       effectiveDefinitions,
       effectiveInstances,
+      effectiveRelationships,
+      effectiveSeed,
+      showAmbientFlora,
       verticalExaggeration,
       showMoistureOverlay,
     ],
@@ -652,6 +666,18 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
               />
               <span>Soil Moisture Tint</span>
             </label>
+            <label
+              className="v3d-chip-toggle"
+              title="Deterministic client-side ambient flora — has no world identity, resource mass, or simulation effect"
+            >
+              <input
+                type="checkbox"
+                data-testid="v3d-ambient-flora-toggle"
+                checked={showAmbientFlora}
+                onChange={(e) => setShowAmbientFlora(e.target.checked)}
+              />
+              <span>Illustrative vegetation — not world state</span>
+            </label>
             <label className="v3d-chip-toggle">
               <input
                 type="checkbox"
@@ -706,6 +732,12 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
               <span className="muted">3D Entities</span>
               <span className="mono">{scene.stats.entityCount}</span>
             </div>
+            {showAmbientFlora && (
+              <div className="inline-row">
+                <span className="muted">Illustrative Vegetation (Not World State)</span>
+                <span className="mono">{scene.stats.ambientFloraCount}</span>
+              </div>
+            )}
             {scene.stats.unknownTerrainCellsSkipped > 0 && (
               <div className="inline-row">
                 <span className="muted">Uncharted Cells Masked</span>
@@ -775,6 +807,38 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
                 <span className="muted" style={{ fontSize: 11 }}>
                   {selectedPickable.subtitle}
                 </span>
+                {selectedPickable.visualKind === "inhabitant" && (
+                  <div
+                    data-testid="v3d-placement-provenance"
+                    style={{
+                      padding: "5px 7px",
+                      borderRadius: 5,
+                      fontSize: 11,
+                      background: "var(--bg-panel)",
+                      border: "1px solid var(--border)",
+                    }}
+                  >
+                    <div className="inline-row">
+                      <span className="muted">Spatial Position</span>
+                      <span
+                        className={`badge ${
+                          selectedPickable.placementKind === "authored"
+                            ? "badge-authored"
+                            : "badge-unknown"
+                        }`}
+                      >
+                        {selectedPickable.placementKind === "authored"
+                          ? "Authored position"
+                          : "Illustrative placement"}
+                      </span>
+                    </div>
+                    {selectedPickable.placementNote && (
+                      <div className="muted" style={{ marginTop: 3 }}>
+                        {selectedPickable.placementNote}
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 <div style={{ display: "flex", flexDirection: "column", gap: 4 }}>
                   {Object.entries(selectedInstance.properties).map(([fname, pv]) => {

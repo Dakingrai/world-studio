@@ -1,6 +1,11 @@
 import * as THREE from "three";
 import { describe, expect, it } from "vitest";
-import type { DefinitionRecord, InstanceRecord, RegisteredArchetype } from "../api";
+import type {
+  DefinitionRecord,
+  InstanceRecord,
+  RegisteredArchetype,
+  RelationshipRecord,
+} from "../api";
 import type { LayerRenderState } from "../map/PlanarMapCanvas";
 import { chunkKey } from "../map/coords";
 import { createEmptyTile } from "../map/wsr1";
@@ -292,7 +297,7 @@ describe("M4a Read-Only 3D Scene Builder & Orbit Ray-Picking", () => {
       },
       visible: true,
       opacity: 1,
-      chunks: new Map([["0,0", tile]]),
+      chunks: new Map([[chunkKey(0, 0), tile]]),
     };
 
     const makeInstances = (cropProgress: number): InstanceRecord[] => [
@@ -436,5 +441,300 @@ describe("M4a Read-Only 3D Scene Builder & Orbit Ray-Picking", () => {
     );
     const hitPt = raycaster.ray.intersectBox(box, new THREE.Vector3());
     expect(hitPt).not.toBeNull();
+  });
+
+  it("supports Polygon + height_m buildings, dwelling-relative villager placement, seamless riverbed carving, and non-entity ambient flora", () => {
+    const tile0 = createEmptyTile(8);
+    const tile1 = createEmptyTile(8);
+    tile0.valid.fill(1);
+    tile1.valid.fill(1);
+    tile0.values.fill(20.0);
+    tile1.values.fill(20.0);
+    // Mark quadrant (r < 2) in chunk (1,0) as unknown -> ambient flora must never scatter there
+    for (let r = 0; r < 2; r++) {
+      for (let c = 0; c < 8; c++) {
+        tile1.valid[r * 8 + c] = 0;
+      }
+    }
+
+    const elevLayer: LayerRenderState = {
+      layer: {
+        world_id: "w1",
+        layer_id: "elevation",
+        name: "Elevation",
+        kind: "authored",
+        cell_size_m: 32,
+        si_unit: "m",
+        value_min: null,
+        value_max: null,
+      },
+      visible: true,
+      opacity: 1,
+      chunks: new Map([
+        [chunkKey(0, 0), tile0],
+        [chunkKey(1, 0), tile1],
+      ]),
+    };
+
+    const extraArchs: RegisteredArchetype[] = [
+      ...TEST_ARCHETYPES,
+      {
+        world_id: "w1",
+        archetype_id: "villager",
+        archetype_version: 1,
+        spec: {
+          archetype_id: "villager",
+          kind: "instance_only",
+          roles: ["inhabitant"],
+          display_name: "Villager",
+          description: "",
+          definition_fields: [],
+          instance_fields: [
+            {
+              name: "age_years",
+              label: "Age",
+              field_type: "float",
+              semantics: "inhabitant_age",
+              si_unit: "yr",
+              display_unit: null,
+              min_value: 0,
+              max_value: null,
+              enum_values: null,
+              derived_by_rule: null,
+              required: true,
+              description: "",
+            },
+          ],
+          relationships: [{ name: "member_of", semantics: "member_of", description: "" }],
+          allowed_relationships: [],
+          geometry: { allowed_geometry_types: ["Point"], geometry_required: false },
+        },
+        spec_sha256: "s5",
+        source_filename: null,
+        registered_event_seq: 5,
+        registered_at: "2026-01-01T00:00:00Z",
+      },
+      {
+        world_id: "w1",
+        archetype_id: "household",
+        archetype_version: 1,
+        spec: {
+          archetype_id: "household",
+          kind: "instance_only",
+          roles: [],
+          display_name: "Household",
+          description: "",
+          definition_fields: [],
+          instance_fields: [],
+          relationships: [{ name: "lives_in", semantics: null, description: "" }],
+          allowed_relationships: [],
+          geometry: { allowed_geometry_types: [], geometry_required: false },
+        },
+        spec_sha256: "s6",
+        source_filename: null,
+        registered_event_seq: 6,
+        registered_at: "2026-01-01T00:00:00Z",
+      },
+    ];
+
+    const unknownHeight = {
+      value: null,
+      si_unit: "m",
+      epistemic_state: "unknown" as const,
+      simulated_value: null,
+      producing_rule_id: null,
+      producing_rule_version: null,
+    };
+
+    const instances: InstanceRecord[] = [
+      // River crossing chunk boundary x = 256m horizontally at y = 128m
+      {
+        world_id: "w1",
+        instance_id: "river_cross",
+        archetype_id: "river_reach",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Cross-Chunk River",
+        properties: { channel_width_m: makeProvenance(18.0, "m") },
+        geometry: {
+          geometry_type: "LineString",
+          coordinates: [
+            [180, 128],
+            [340, 128],
+          ],
+        },
+        created_event_seq: 1,
+        updated_event_seq: 1,
+      },
+      // Polygon house with authored height_m = 6.0m
+      {
+        world_id: "w1",
+        instance_id: "house_poly",
+        archetype_id: "village_building",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Polygon Stone House",
+        properties: {
+          building_kind: makeProvenance("dwelling_house"),
+          primary_material_id: makeProvenance("mat_cut_stone"),
+          height_m: makeProvenance(6.0, "m"),
+        },
+        geometry: {
+          geometry_type: "Polygon",
+          coordinates: [
+            [
+              [70, 56],
+              [82, 56],
+              [82, 64],
+              [70, 64],
+              [70, 56],
+            ],
+          ],
+        },
+        created_event_seq: 2,
+        updated_event_seq: 2,
+      },
+      // Point house with unknown height_m -> falls back visually without mutating properties
+      {
+        world_id: "w1",
+        instance_id: "house_point",
+        archetype_id: "village_building",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Point Fallback House",
+        properties: {
+          building_kind: makeProvenance("dwelling_house"),
+          primary_material_id: makeProvenance("mat_timber_wood"),
+          height_m: unknownHeight,
+        },
+        geometry: { geometry_type: "Point", coordinates: [120, 60] },
+        created_event_seq: 3,
+        updated_event_seq: 3,
+      },
+      {
+        world_id: "w1",
+        instance_id: "hh_1",
+        archetype_id: "household",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Household 1",
+        properties: {},
+        geometry: null,
+        created_event_seq: 4,
+        updated_event_seq: 4,
+      },
+      // Villager without authored Point -> placed near house_poly via member_of -> lives_in
+      {
+        world_id: "w1",
+        instance_id: "v_dwelling",
+        archetype_id: "villager",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Amina",
+        properties: { age_years: makeProvenance(34.0, "yr") },
+        geometry: null,
+        created_event_seq: 5,
+        updated_event_seq: 5,
+      },
+      // Villager with explicit authored Point -> exact authored placement
+      {
+        world_id: "w1",
+        instance_id: "v_authored",
+        archetype_id: "villager",
+        archetype_version: 1,
+        definition_id: null,
+        definition_version: null,
+        is_singleton: false,
+        name: "Bako",
+        properties: { age_years: makeProvenance(28.0, "yr") },
+        geometry: { geometry_type: "Point", coordinates: [42, 190] },
+        created_event_seq: 6,
+        updated_event_seq: 6,
+      },
+    ];
+
+    const relationships: RelationshipRecord[] = [
+      {
+        world_id: "w1",
+        relationship_id: "r1",
+        rel_type: "member_of",
+        source_kind: "instance",
+        source_id: "v_dwelling",
+        target_kind: "instance",
+        target_id: "hh_1",
+        properties: {},
+        is_deleted: false,
+        created_event_seq: 7,
+        updated_event_seq: 7,
+      },
+      {
+        world_id: "w1",
+        relationship_id: "r2",
+        rel_type: "lives_in",
+        source_kind: "instance",
+        source_id: "hh_1",
+        target_kind: "instance",
+        target_id: "house_poly",
+        properties: {},
+        is_deleted: false,
+        created_event_seq: 8,
+        updated_event_seq: 8,
+      },
+    ];
+
+    const buildArgs = {
+      chunkSizeM: 256,
+      activeChunks: new Set([chunkKey(0, 0), chunkKey(1, 0)]),
+      layers: [elevLayer],
+      archetypes: extraArchs,
+      definitions: TEST_DEFINITIONS,
+      instances,
+      relationships,
+      prngSeed: 202603,
+      showAmbientFlora: true,
+      verticalExaggeration: 1.0,
+    };
+
+    const sceneA = buildWorldScene3D(buildArgs);
+    const sceneB = buildWorldScene3D(buildArgs);
+
+    // 1. Deterministic scene & ambient flora output; ambient flora emits zero pickables
+    expect(sceneA.stats.ambientFloraCount).toBeGreaterThan(0);
+    expect(sceneA.opaqueMesh.vertices).toEqual(sceneB.opaqueMesh.vertices);
+    expect(sceneA.pickables.length).toBe(5); // river + 2 houses + 2 villagers (no household, no ambient trees)
+
+    // 2. Unknown height_m remained unknown in source instance while Polygon height_m extruded taller
+    expect(instances[2].properties.height_m.epistemic_state).toBe("unknown");
+    expect(instances[2].properties.height_m.value).toBeNull();
+    const polyHouse = sceneA.pickables.find((p) => p.instanceId === "house_poly")!;
+    const ptHouse = sceneA.pickables.find((p) => p.instanceId === "house_point")!;
+    expect(polyHouse.bounds.max[2]).toBeGreaterThan(ptHouse.bounds.max[2] + 2.0);
+
+    // 3. Inhabitant placement provenance distinguishes authored vs illustrative dwelling placement
+    const vDwelling = sceneA.pickables.find((p) => p.instanceId === "v_dwelling")!;
+    const vAuthored = sceneA.pickables.find((p) => p.instanceId === "v_authored")!;
+    expect(vDwelling.placementKind).toBe("illustrative_dwelling");
+    expect(vDwelling.placementNote).toContain("Polygon Stone House");
+    expect(Math.hypot(vDwelling.labelAnchor[0] - 76, vDwelling.labelAnchor[1] - 60)).toBeLessThan(15);
+    expect(vAuthored.placementKind).toBe("authored");
+    expect(vAuthored.labelAnchor[0]).toBeCloseTo(42, 4);
+    expect(vAuthored.labelAnchor[1]).toBeCloseTo(190, 4);
+
+    // 4. Seamless cross-chunk riverbed depression across chunk border x = 256m
+    const zLeftEdge = sceneA.sampleTerrainZ(255.99, 128)!;
+    const zRightEdge = sceneA.sampleTerrainZ(256.01, 128)!;
+    expect(zLeftEdge).toBeLessThan(19.0);
+    expect(Math.abs(zLeftEdge - zRightEdge)).toBeLessThan(1e-3);
+    expect(sceneA.sampleTerrainZ(300, 16)).toBeNull(); // unknown cells in chunk (1,0) remain null
   });
 });

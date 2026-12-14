@@ -1691,6 +1691,7 @@ export const App: React.FC = () => {
           definitions={definitions}
           singletons={singletons}
           instances={instances}
+          relationships={relationships}
           clockBusy={clockBusy}
           isPlayingClock={isPlayingClock}
           onTogglePlayClock={() => {

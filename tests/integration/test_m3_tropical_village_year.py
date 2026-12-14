@@ -193,6 +193,7 @@ geometry:
 relationships:
   - name: member_of
     semantics: member_of
+  - name: lives_in
   - name: parent_of
   - name: partner_of
   - name: kin_of
@@ -268,6 +269,17 @@ instance_fields:
     label: Primary Material Definition ID
     field_type: string
     required: true
+  - name: height_m
+    label: Exterior Wall Eave Height
+    field_type: float
+    si_unit: m
+    min_value: 0.0
+    description: Exterior vertical wall eave height above local ground base (excludes pitched roof rise)
+  - name: orientation_deg
+    label: Explicit Orientation
+    field_type: float
+    si_unit: deg
+    description: Optional visual ridge/facade orientation override in planar degrees CCW from +X
 """
 
 GRANARY_ARCH_YAML = """
@@ -303,6 +315,17 @@ instance_fields:
   - name: primary_material_id
     label: Primary Material Definition ID
     field_type: string
+  - name: height_m
+    label: Exterior Wall Eave Height
+    field_type: float
+    si_unit: m
+    min_value: 0.0
+    description: Exterior vertical wall eave height above local ground base (excludes pitched roof rise)
+  - name: orientation_deg
+    label: Explicit Orientation
+    field_type: float
+    si_unit: deg
+    description: Optional visual orientation override in planar degrees CCW from +X
 """
 
 EQUIPMENT_ARCH_YAML = """
@@ -560,22 +583,41 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
         )
     )
 
-    # Houses (wood & stone), School building, and Communal Granary
+    def _rect_poly(cx: float, cy: float, w: float, d: float) -> PlanarGeometry:
+        hx, hy = w * 0.5, d * 0.5
+        return PlanarGeometry(
+            geometry_type=GeometryType.POLYGON,
+            coordinates=[
+                [
+                    [cx - hx, cy - hy],
+                    [cx + hx, cy - hy],
+                    [cx + hx, cy + hy],
+                    [cx - hx, cy + hy],
+                    [cx - hx, cy - hy],
+                ]
+            ],
+        )
+
+    # Houses (wood & stone), School building, and Communal Granary with Polygon footprints & authored eave heights
     houses = [
-        ("house_1", "Riverbend Timber House", "mat_timber_wood", 68.0, 60.0),
-        ("house_2", "Banyan Timber House", "mat_timber_wood", 68.0, 90.0),
-        ("house_3", "East Terrace Stone House", "mat_cut_stone", 86.0, 90.0),
-        ("house_4", "South Ford Stone House", "mat_cut_stone", 86.0, 60.0),
+        ("house_1", "Riverbend Timber House", "mat_timber_wood", 68.0, 60.0, 8.0, 6.0, 3.4),
+        ("house_2", "Banyan Timber House", "mat_timber_wood", 68.0, 90.0, 8.0, 6.0, 3.5),
+        ("house_3", "East Terrace Stone House", "mat_cut_stone", 86.0, 90.0, 6.5, 8.5, 3.7),
+        ("house_4", "South Ford Stone House", "mat_cut_stone", 86.0, 60.0, 6.5, 8.5, 3.6),
     ]
-    for hid, hname, mat_id, hx, hy in houses:
+    for hid, hname, mat_id, hx, hy, hw, hd, hh_m in houses:
         bus.execute(
             CreateInstanceCommand(
                 world_id=wid,
                 instance_id=hid,
                 archetype_id="village_building",
                 name=hname,
-                geometry=PlanarGeometry.point(hx, hy),
-                properties={"building_kind": "dwelling_house", "primary_material_id": mat_id},
+                geometry=_rect_poly(hx, hy, hw, hd),
+                properties={
+                    "building_kind": "dwelling_house",
+                    "primary_material_id": mat_id,
+                    "height_m": hh_m,
+                },
             )
         )
 
@@ -585,8 +627,12 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
             instance_id="school_building_01",
             archetype_id="village_building",
             name="Village Riverstone Schoolhouse",
-            geometry=PlanarGeometry.point(76.0, 145.0),
-            properties={"building_kind": "school", "primary_material_id": "mat_cut_stone"},
+            geometry=_rect_poly(76.0, 145.0, 12.5, 8.5),
+            properties={
+                "building_kind": "school",
+                "primary_material_id": "mat_cut_stone",
+                "height_m": 4.3,
+            },
         )
     )
     bus.execute(
@@ -595,12 +641,13 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
             instance_id="granary_communal",
             archetype_id="granary_store",
             name="Stone Communal Granary",
-            geometry=PlanarGeometry.point(64.0, 128.0),
+            geometry=_rect_poly(64.0, 128.0, 9.0, 9.0),
             properties={
                 "capacity_kg": 6000.0,
                 "stock_kg": 1400.0,
                 "daily_spoilage": 0.0004,
                 "primary_material_id": "mat_cut_stone",
+                "height_m": 4.8,
             },
         )
     )
@@ -699,7 +746,7 @@ def _populate_sandbox_tropical_river_village(bus: CommandBus, wid: str) -> None:
                 instance_id=vid,
                 archetype_id="villager",
                 name=vname,
-                geometry=PlanarGeometry.point(74.0, 100.0),
+                geometry=None,
                 properties={"age_years": age_yr, "daily_food_kg": food_kg, "craft_notes": bio},
             )
         )
