@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   type CalendarReadout,
   type ConsistencyWarning,
@@ -60,6 +60,13 @@ export const App: React.FC = () => {
   const [warnings, setWarnings] = useState<ConsistencyWarning[]>([]);
   const [dirtyRuleCount, setDirtyRuleCount] = useState(0);
   const [recalcBusy, setRecalcBusy] = useState(false);
+  const [clockBusy, setClockBusy] = useState(false);
+  const [isPlayingClock, setIsPlayingClock] = useState(false);
+  const playLoopActiveRef = useRef(false);
+  const [showRetentionConfig, setShowRetentionConfig] = useState(false);
+  const [autoSnapIntervalDraft, setAutoSnapIntervalDraft] = useState<string>("");
+  const [autoSnapKeepRecentDraft, setAutoSnapKeepRecentDraft] = useState<number>(10);
+  const [autoSnapPerSeasonDraft, setAutoSnapPerSeasonDraft] = useState<boolean>(true);
 
   // Vector layer visibility & opacity + Sky/Climate Fundamentals drawer
   const [vectorsVisible, setVectorsVisible] = useState(true);
@@ -154,6 +161,13 @@ export const App: React.FC = () => {
 
       setActiveWorld(summary.world);
       setClockState(summary.clock);
+      setAutoSnapIntervalDraft(
+        summary.clock.auto_snapshot_interval_ticks != null
+          ? String(summary.clock.auto_snapshot_interval_ticks)
+          : "",
+      );
+      setAutoSnapKeepRecentDraft(summary.clock.auto_snapshot_keep_recent ?? 10);
+      setAutoSnapPerSeasonDraft(summary.clock.auto_snapshot_keep_one_per_season ?? true);
       setCalendarReadout(summary.calendar);
       setUndoState(summary.undo_state);
       setActiveChunks(new Set(chunkRes.active_chunks.map(([cx, cy]) => chunkKey(cx, cy))));
@@ -224,6 +238,66 @@ export const App: React.FC = () => {
       await refreshWorldData(activeWorldId);
     }
   }, [activeWorldId, refreshWorldData]);
+
+  const stopClockPlayback = useCallback(() => {
+    playLoopActiveRef.current = false;
+    setIsPlayingClock(false);
+  }, []);
+
+  useEffect(() => {
+    if (tool !== "pan_inspect") {
+      stopClockPlayback();
+    }
+  }, [tool, stopClockPlayback]);
+
+  useEffect(() => {
+    stopClockPlayback();
+  }, [activeWorldId, stopClockPlayback]);
+
+  const handleAdvanceClock = useCallback(
+    async (payload: { ticks?: number; until?: "next_day" | "next_season" }) => {
+      if (!activeWorldId || clockBusy) return;
+      stopClockPlayback();
+      setClockBusy(true);
+      try {
+        setErrorBanner(null);
+        await api.advanceClock(activeWorldId, payload);
+        await refreshWorldData(activeWorldId);
+      } catch (err) {
+        setErrorBanner(err instanceof Error ? err.message : String(err));
+      } finally {
+        setClockBusy(false);
+      }
+    },
+    [activeWorldId, clockBusy, refreshWorldData, stopClockPlayback],
+  );
+
+  useEffect(() => {
+    if (!isPlayingClock || !activeWorldId) return;
+    playLoopActiveRef.current = true;
+    let cancelled = false;
+    const runLoop = async () => {
+      while (!cancelled && playLoopActiveRef.current) {
+        setClockBusy(true);
+        try {
+          await api.advanceClock(activeWorldId, { ticks: 1 });
+          await refreshWorldData(activeWorldId);
+        } catch (err) {
+          setErrorBanner(err instanceof Error ? err.message : String(err));
+          stopClockPlayback();
+          setClockBusy(false);
+          break;
+        }
+        setClockBusy(false);
+        await new Promise((r) => window.setTimeout(r, 150));
+      }
+    };
+    void runLoop();
+    return () => {
+      cancelled = true;
+      playLoopActiveRef.current = false;
+    };
+  }, [isPlayingClock, activeWorldId, refreshWorldData, stopClockPlayback]);
 
   const singletonArchetypes = useMemo(() => {
     const latestById = new Map<string, RegisteredArchetype>();
@@ -1187,27 +1261,73 @@ export const App: React.FC = () => {
           />
 
           <aside className="sidebar sidebar-right">
-            <section className="section-card">
+            <section className="section-card" data-testid="world-clock-panel">
               <div className="inline-row">
                 <h3 className="section-title">World Clock & Calendar</h3>
                 <button
-                  onClick={async () => {
-                    if (!activeWorldId) return;
-                    await api.stepClock(activeWorldId, 1);
-                    await refreshWorldData(activeWorldId);
+                  type="button"
+                  data-testid="toggle-clock-retention-btn"
+                  onClick={() => setShowRetentionConfig((v) => !v)}
+                >
+                  {showRetentionConfig ? "Hide Policy" : "Snapshots"}
+                </button>
+              </div>
+              <div className="inline-row" style={{ flexWrap: "wrap", gap: 4 }}>
+                <button
+                  type="button"
+                  className={isPlayingClock ? "primary" : ""}
+                  data-testid="clock-play-pause-btn"
+                  onClick={() => {
+                    if (isPlayingClock) {
+                      stopClockPlayback();
+                    } else {
+                      setTool("pan_inspect");
+                      setIsPlayingClock(true);
+                    }
                   }}
                 >
+                  {isPlayingClock ? "Pause" : "Play"}
+                </button>
+                <button
+                  type="button"
+                  disabled={clockBusy || isPlayingClock}
+                  data-testid="clock-advance-tick-btn"
+                  onClick={() => void handleAdvanceClock({ ticks: 1 })}
+                >
                   +1 Tick
+                </button>
+                <button
+                  type="button"
+                  disabled={clockBusy || isPlayingClock || calendarReadout?.epistemic_state !== "derived"}
+                  data-testid="clock-next-day-btn"
+                  onClick={() => void handleAdvanceClock({ until: "next_day" })}
+                >
+                  Next Day
+                </button>
+                <button
+                  type="button"
+                  disabled={
+                    clockBusy ||
+                    isPlayingClock ||
+                    calendarReadout?.epistemic_state !== "derived" ||
+                    !calendarReadout?.active_season_id
+                  }
+                  data-testid="clock-next-season-btn"
+                  onClick={() => void handleAdvanceClock({ until: "next_season" })}
+                >
+                  Next Season
                 </button>
               </div>
               <div className="inline-row">
                 <span className="muted">Simulation Tick</span>
-                <span className="mono">{clockState?.current_tick ?? 0}</span>
+                <span className="mono" data-testid="clock-tick-readout">
+                  {clockState?.current_tick ?? 0}
+                </span>
               </div>
               <div className="inline-row">
                 <span className="muted">Calendar Date</span>
                 {calendarReadout?.epistemic_state === "derived" ? (
-                  <span className="mono">
+                  <span className="mono" data-testid="clock-calendar-readout">
                     Yr {calendarReadout.year}, Day {calendarReadout.day_of_year}
                     {calendarReadout.active_season_name
                       ? ` (${calendarReadout.active_season_name})`
@@ -1217,6 +1337,61 @@ export const App: React.FC = () => {
                   <span className="badge badge-unknown">Unknown</span>
                 )}
               </div>
+              {showRetentionConfig && activeWorldId && (
+                <form
+                  style={{
+                    borderTop: "1px solid var(--border)",
+                    paddingTop: 8,
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: 6,
+                  }}
+                  onSubmit={async (e) => {
+                    e.preventDefault();
+                    stopClockPlayback();
+                    const trimmed = autoSnapIntervalDraft.trim();
+                    const intervalVal = trimmed === "" ? undefined : Math.max(1, Number(trimmed));
+                    await api.configureClock(activeWorldId, {
+                      auto_snapshot_interval_ticks: intervalVal,
+                      clear_auto_snapshot_interval: trimmed === "",
+                      auto_snapshot_keep_recent: Math.max(1, autoSnapKeepRecentDraft),
+                      auto_snapshot_keep_one_per_season: autoSnapPerSeasonDraft,
+                    });
+                    await refreshWorldData(activeWorldId);
+                  }}
+                >
+                  <div className="field-row">
+                    <label>Auto-Snapshot Interval (ticks, blank = off)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      placeholder="Off"
+                      value={autoSnapIntervalDraft}
+                      onChange={(e) => setAutoSnapIntervalDraft(e.target.value)}
+                    />
+                  </div>
+                  <div className="field-row">
+                    <label>Keep Recent Auto-Snapshots (K)</label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={autoSnapKeepRecentDraft}
+                      onChange={(e) => setAutoSnapKeepRecentDraft(Number(e.target.value))}
+                    />
+                  </div>
+                  <label className="inline-row" style={{ fontSize: 12 }}>
+                    <span>Keep 1 Anchor per Season</span>
+                    <input
+                      type="checkbox"
+                      checked={autoSnapPerSeasonDraft}
+                      onChange={(e) => setAutoSnapPerSeasonDraft(e.target.checked)}
+                    />
+                  </label>
+                  <button type="submit" className="primary">
+                    Save Snapshot Policy
+                  </button>
+                </form>
+              )}
               <div className="inline-row">
                 <span className="muted">Active Chunks</span>
                 <span className="mono" data-testid="active-chunk-count">

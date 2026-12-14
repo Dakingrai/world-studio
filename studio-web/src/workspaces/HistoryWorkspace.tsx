@@ -106,8 +106,12 @@ export const HistoryWorkspace: React.FC<HistoryWorkspaceProps> = ({
 
         {snapshots.map((s) => (
           <div key={s.snapshot_id} className="section-card" data-testid={`snapshot-card-${s.label}`}>
-            <div className="inline-row">
+            <div className="inline-row" style={{ flexWrap: "wrap", gap: 4 }}>
               <strong>{s.label}</strong>
+              <span className={`badge ${s.is_auto ? "badge-simulated" : "badge-authored"}`}>
+                {s.is_auto ? "Auto" : "Manual"}
+              </span>
+              {s.season_key && <span className="badge badge-derived">{s.season_key}</span>}
               <span className="badge badge-derived">@ Event #{s.event_seq}</span>
             </div>
             {s.description && <span className="muted">{s.description}</span>}

@@ -19,6 +19,9 @@ export interface WorldClockState {
   is_paused: boolean;
   prng_seed: number;
   prng_step_counter: number;
+  auto_snapshot_interval_ticks?: number | null;
+  auto_snapshot_keep_recent?: number;
+  auto_snapshot_keep_one_per_season?: boolean;
 }
 
 export interface CalendarReadout {
@@ -41,7 +44,13 @@ export interface UndoState {
   event_chain_sha256: string;
 }
 
-export type EpistemicState = "unknown" | "authored" | "derived" | "constrained" | "pinned";
+export type EpistemicState =
+  | "unknown"
+  | "authored"
+  | "simulated"
+  | "derived"
+  | "constrained"
+  | "pinned";
 
 export interface ProvenanceValue {
   value: unknown;
@@ -80,6 +89,11 @@ export interface RegisteredArchetype {
     description: string;
     definition_fields: FieldSpec[];
     instance_fields: FieldSpec[];
+    relationships?: Array<{
+      name: string;
+      semantics: string | null;
+      description: string;
+    }>;
     allowed_relationships: string[];
     geometry: {
       allowed_geometry_types: Array<"Point" | "LineString" | "Polygon">;
@@ -187,7 +201,7 @@ export interface PointInspectionResult {
       layer_id: string;
       name: string;
       si_unit: string;
-      epistemic_state: "unknown" | "authored" | "derived" | "pinned";
+      epistemic_state: "unknown" | "authored" | "simulated" | "derived" | "pinned";
       value: number | null;
       simulated_value: number | null;
       producing_rule_id?: string | null;
@@ -221,6 +235,8 @@ export interface SnapshotSummary {
   description: string;
   event_seq: number;
   world_tick: number;
+  is_auto?: boolean;
+  season_key?: string | null;
   canonical_root_sha256: string;
   created_at: string;
 }
@@ -400,6 +416,42 @@ export const api = {
     requestJson<{ clock: WorldClockState; calendar: CalendarReadout }>(
       `/api/worlds/${worldId}/clock/step`,
       { method: "POST", body: JSON.stringify({ ticks }) },
+    ),
+  advanceClock: (
+    worldId: string,
+    payload: { ticks?: number; until?: "next_day" | "next_season" },
+  ) =>
+    requestJson<{
+      advance: {
+        world_id: string;
+        start_tick: number;
+        end_tick: number;
+        advanced_ticks: number;
+        proposal_count: number;
+        auto_snapshots_created: number;
+        calendar: CalendarReadout;
+      };
+      clock: WorldClockState;
+      calendar: CalendarReadout;
+      undo_state: UndoState;
+    }>(`/api/worlds/${worldId}/clock/advance`, {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  configureClock: (
+    worldId: string,
+    payload: {
+      seconds_per_tick?: number;
+      is_paused?: boolean;
+      auto_snapshot_interval_ticks?: number;
+      clear_auto_snapshot_interval?: boolean;
+      auto_snapshot_keep_recent?: number;
+      auto_snapshot_keep_one_per_season?: boolean;
+    },
+  ) =>
+    requestJson<{ clock: WorldClockState; calendar: CalendarReadout }>(
+      `/api/worlds/${worldId}/clock`,
+      { method: "PATCH", body: JSON.stringify(payload) },
     ),
 
   listArchetypes: (worldId: string) =>

@@ -53,7 +53,7 @@ def test_full_m1c_workspaces_api_flow(tmp_path: Path) -> None:
     assert r_step.status_code == 200
     summary = client.get(f"/api/worlds/{world_id}").json()
     assert summary["clock"]["current_tick"] == 24
-    assert summary["calendar"]["day_of_year"] == 1
+    assert summary["calendar"]["day_of_year"] == 24
 
     # 3. Catalog: Definition v1 -> v2 + archival status + bound instance counts
     d_v1 = client.post(

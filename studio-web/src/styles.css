@@ -11,6 +11,7 @@
   --accent-soft: rgba(77, 163, 255, 0.16);
   --badge-unknown: #4a5568;
   --badge-authored: #2b9374;
+  --badge-simulated: #805ad5;
   --badge-derived: #3182ce;
   --badge-pinned: #d69e2e;
   --danger: #e56b6f;
@@ -402,6 +403,12 @@ button.primary:hover:not(:disabled) {
   background: rgba(49, 130, 206, 0.25);
   border: 1px solid var(--badge-derived);
   color: #90cdf4;
+}
+
+.badge-simulated {
+  background: rgba(128, 90, 213, 0.25);
+  border: 1px solid var(--badge-simulated);
+  color: #d6bcfa;
 }
 
 .badge-pinned {

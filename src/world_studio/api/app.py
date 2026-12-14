@@ -76,7 +76,7 @@ class CreateWorldRequest(BaseModel):
     description: str = ""
     chunk_size_m: float = 256.0
     prng_seed: int = 1
-    seconds_per_tick: float = Field(default=3600.0, gt=0.0)
+    seconds_per_tick: float = Field(default=86400.0, gt=0.0)
 
 
 class StepClockRequest(BaseModel):
@@ -88,6 +88,16 @@ class ConfigureClockRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
     seconds_per_tick: float | None = Field(default=None, gt=0.0)
     is_paused: bool | None = None
+    auto_snapshot_interval_ticks: int | None = Field(default=None, ge=1)
+    clear_auto_snapshot_interval: bool = False
+    auto_snapshot_keep_recent: int | None = Field(default=None, ge=1)
+    auto_snapshot_keep_one_per_season: bool | None = None
+
+
+class AdvanceClockRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    ticks: int | None = Field(default=None, ge=1)
+    until: Literal["next_day", "next_season"] | None = None
 
 
 class RegisterArchetypeRequest(BaseModel):
@@ -384,11 +394,25 @@ def create_app(
                 world_id=world_id,
                 seconds_per_tick=body.seconds_per_tick,
                 is_paused=body.is_paused,
+                auto_snapshot_interval_ticks=body.auto_snapshot_interval_ticks,
+                clear_auto_snapshot_interval=body.clear_auto_snapshot_interval,
+                auto_snapshot_keep_recent=body.auto_snapshot_keep_recent,
+                auto_snapshot_keep_one_per_season=body.auto_snapshot_keep_one_per_season,
             )
         )
         return {
             "clock": repo.get_world_clock(world_id).model_dump(mode="json"),
             "calendar": repo.get_calendar_readout(world_id).model_dump(mode="json"),
+        }
+
+    @app.post("/api/worlds/{world_id}/clock/advance")
+    def advance_world_clock(world_id: str, body: AdvanceClockRequest) -> dict[str, Any]:
+        adv = runner.advance_ticks(world_id, ticks=body.ticks, until=body.until)
+        return {
+            "advance": adv,
+            "clock": repo.get_world_clock(world_id).model_dump(mode="json"),
+            "calendar": repo.get_calendar_readout(world_id).model_dump(mode="json"),
+            "undo_state": repo.get_undo_state(world_id).model_dump(mode="json"),
         }
 
     # --- Archetypes & Definitions (Catalog) ---
@@ -1011,6 +1035,8 @@ def create_app(
                 "description": s.description,
                 "event_seq": s.event_seq,
                 "world_tick": s.world_tick,
+                "is_auto": s.is_auto,
+                "season_key": s.season_key,
                 "canonical_root_sha256": s.canonical_root_sha256,
                 "created_at": s.created_at,
             }
@@ -1034,6 +1060,8 @@ def create_app(
             "description": s.description,
             "event_seq": s.event_seq,
             "world_tick": s.world_tick,
+            "is_auto": s.is_auto,
+            "season_key": s.season_key,
             "canonical_root_sha256": s.canonical_root_sha256,
             "created_at": s.created_at,
         }

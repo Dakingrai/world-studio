@@ -33,6 +33,10 @@ def test_m2_simulation_and_explain_api_endpoints(tmp_path: Path) -> None:
         "env.growing_season",
         "eco.species_suitability",
         "eco.plant_instance_check",
+        "bio.plant_growth",
+        "bio.aging_and_spoilage",
+        "act.harvest",
+        "act.eat",
     }
     assert ["env.soil_moisture", "eco.species_suitability"] in rules_init["dag"]["edges"]
     assert ["env.growing_season", "eco.species_suitability"] in rules_init["dag"]["edges"]
