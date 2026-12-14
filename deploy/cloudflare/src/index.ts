@@ -23,6 +23,7 @@ export class WorldStudioContainer extends Container<Env> {
   };
 
   private hydrated = false;
+  private dirty = false;
   private hydratePromise: Promise<void> | null = null;
   private persistInFlight = false;
 
@@ -72,7 +73,7 @@ export class WorldStudioContainer extends Container<Env> {
   }
 
   private async persistToR2(): Promise<void> {
-    if (this.persistInFlight || !this.hydrated) return;
+    if (this.persistInFlight || !this.hydrated || !this.dirty) return;
     this.persistInFlight = true;
     try {
       const res = await this.containerFetch(new Request("http://container/_internal/db"));
@@ -82,6 +83,7 @@ export class WorldStudioContainer extends Container<Env> {
           await this.env.WORLD_DATA.put(R2_DB_KEY, bytes, {
             httpMetadata: { contentType: "application/octet-stream" },
           });
+          this.dirty = false;
           console.log(JSON.stringify({ event: "r2_persist", bytes: bytes.byteLength }));
         }
       }
@@ -101,19 +103,22 @@ export class WorldStudioContainer extends Container<Env> {
     await this.ensureHydrated();
     const res = await super.fetch(request);
     if (MUTATING_METHODS.has(request.method.toUpperCase()) && res.ok) {
+      this.dirty = true;
       this.ctx.waitUntil(this.persistToR2());
     }
     return res;
   }
 
   override onStart(): void {
-    this.hydrated = false;
     console.log(JSON.stringify({ event: "container_start", service: "world-studio" }));
   }
 
   override async onStop(): Promise<void> {
-    await this.persistToR2();
+    if (this.dirty) {
+      await this.persistToR2();
+    }
     this.hydrated = false;
+    this.dirty = false;
     console.log(JSON.stringify({ event: "container_stop", service: "world-studio" }));
   }
 
