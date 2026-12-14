@@ -1719,8 +1719,6 @@ export function buildPainterlyTerrainAndMeadow(
     const skirtGeoms: THREE.BufferGeometry[] = [];
     const perimSegs = 128;
     const ringDists = [0, 12, 32, 68, 120, 190, 280, 400, 560];
-    const halfW = 0.5 * (authMaxX - authMinX);
-    const halfH = 0.5 * (authMaxY - authMinY);
     const midX = 0.5 * (authMinX + authMaxX);
     const midY = 0.5 * (authMinY + authMaxY);
 
@@ -1837,49 +1835,6 @@ export function buildPainterlyTerrainAndMeadow(
     skirtGeom.setIndex(sIdx);
     skirtGeom.computeVertexNormals();
     skirtGeoms.push(skirtGeom);
-
-    // Layered painterly distant hill silhouettes seated cleanly on top of the outer skirt
-    const cx3 = midX;
-    const cz3 = -midY;
-    const outerR = Math.hypot(halfW, halfH) + 145;
-    const hillBaseZ = meanElev - 6.0;
-    for (let hi = 0; hi < 14; hi++) {
-      const ang = (hi / 14) * Math.PI * 2 + 0.2;
-      const dist = outerR + (hi % 3) * 58;
-      const hx = cx3 + Math.cos(ang) * dist;
-      const hz = cz3 + Math.sin(ang) * dist;
-      const sx = R(95, 165);
-      const sy = R(32, 62);
-      const sz = R(85, 145);
-
-      let g: THREE.BufferGeometry = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
-      g.deleteAttribute("normal");
-      g.deleteAttribute("uv");
-      g = BGU.mergeVertices(g);
-      const p = g.attributes.position;
-      const cc = new Float32Array(p.count * 3);
-      const o = R(0, 50);
-      for (let i = 0; i < p.count; i++) {
-        const vx = p.getX(i);
-        const vy = p.getY(i);
-        const vz = p.getZ(i);
-        const k = 1 + (vnoise(vx * 3 + o, vz * 3) - 0.5) * 0.25;
-        const wx2 = hx + vx * sx;
-        const wz2 = hz + vz * sz;
-        p.setXYZ(i, wx2, hillBaseZ + vy * sy * k, wz2);
-        const f = fbm(wx2 * 0.022, wz2 * 0.022);
-        const stripe = Math.sin(wx2 * 0.04 + wz2 * 0.03 + f * 6) * 0.5 + 0.5;
-        tmpCol
-          .copy(hA)
-          .lerp(hB, sstep(0.45, 0.8, stripe) * 0.7)
-          .lerp(hC, sstep(0.5, 0.25, f) * 0.6)
-          .lerp(HORIZON_MIST, 0.28);
-        cc.set([tmpCol.r, tmpCol.g, tmpCol.b], i * 3);
-      }
-      g.computeVertexNormals();
-      g.setAttribute("color", new THREE.BufferAttribute(cc, 3));
-      skirtGeoms.push(g);
-    }
 
     const horizonMesh = buildMergedMesh(skirtGeoms, kit, "ground", false);
     if (horizonMesh) grp.add(horizonMesh);
