@@ -9,7 +9,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 # Install runtime dependencies
-COPY pyproject.toml ./
+COPY pyproject.toml VISION.md ./
 COPY src/ ./src/
 COPY deploy/cloudflare/server.py ./server.py
 
