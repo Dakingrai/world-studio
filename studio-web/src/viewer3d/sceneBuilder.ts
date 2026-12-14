@@ -1220,7 +1220,8 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
   };
 
   const isBridgeEntity = (inst: InstanceRecord, defn: DefinitionRecord | undefined): boolean => {
-    if (inst.geometry?.geometry_type !== "LineString") return false;
+    const gtype = inst.geometry?.geometry_type;
+    if (gtype !== "LineString" && gtype !== "Polygon") return false;
     const raw = [
       inst.archetype_id,
       defn?.name,
@@ -1976,12 +1977,49 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     if (!inst.geometry) continue;
     if (isPathEntity(inst, defn)) continue;
 
-    // --- A2. AUTHORED BRIDGES (Wooden / Stone Footbridge LineString) ---
-    if (isBridgeEntity(inst, defn)) {
-      const rawPts = inst.geometry.coordinates as number[][];
+    // --- A2. AUTHORED BRIDGES (Wooden / Stone Footbridge LineString or Polygon) ---
+    if (isBridgeEntity(inst, defn) && inst.geometry) {
+      let rawPts: number[][] = [];
+      let inferredWidthM: number | null = null;
+      if (inst.geometry.geometry_type === "LineString") {
+        rawPts = inst.geometry.coordinates as number[][];
+      } else if (inst.geometry.geometry_type === "Polygon") {
+        const rings = inst.geometry.coordinates as number[][][];
+        const ring = rings[0] ?? [];
+        if (ring.length >= 4) {
+          let pMinX = Number.POSITIVE_INFINITY;
+          let pMinY = Number.POSITIVE_INFINITY;
+          let pMaxX = Number.NEGATIVE_INFINITY;
+          let pMaxY = Number.NEGATIVE_INFINITY;
+          for (const pt of ring) {
+            if (pt[0] < pMinX) pMinX = pt[0];
+            if (pt[1] < pMinY) pMinY = pt[1];
+            if (pt[0] > pMaxX) pMaxX = pt[0];
+            if (pt[1] > pMaxY) pMaxY = pt[1];
+          }
+          const dx = pMaxX - pMinX;
+          const dy = pMaxY - pMinY;
+          if (dx >= dy) {
+            const midY = (pMinY + pMaxY) * 0.5;
+            rawPts = [
+              [pMinX, midY],
+              [pMaxX, midY],
+            ];
+            inferredWidthM = Math.max(1.4, Math.min(8.0, dy));
+          } else {
+            const midX = (pMinX + pMaxX) * 0.5;
+            rawPts = [
+              [midX, pMinY],
+              [midX, pMaxY],
+            ];
+            inferredWidthM = Math.max(1.4, Math.min(8.0, dx));
+          }
+        }
+      }
       if (rawPts.length >= 2) {
         const rawW = getPlainField(inst, defn, ["width_m", "width"]);
-        const widthM = typeof rawW === "number" && rawW > 0.5 ? rawW : 2.3;
+        const widthM =
+          typeof rawW === "number" && rawW > 0.5 ? rawW : (inferredWidthM ?? 2.3);
         const matHint = String(
           getPlainField(inst, defn, ["primary_material_id", "primary_material", "material"]) ?? "wood",
         ).toLowerCase();
