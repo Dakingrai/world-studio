@@ -46,11 +46,32 @@ export class WorldStudioContainer extends Container<Env> {
   private hydratePromise: Promise<void> | null = null;
   private persistInFlight = false;
 
+  private async computeEnvHash(): Promise<string> {
+    const entries = Object.entries(this.envVars).sort(([a], [b]) => a.localeCompare(b));
+    const buf = await crypto.subtle.digest(
+      "SHA-256",
+      new TextEncoder().encode(JSON.stringify(entries)),
+    );
+    return Array.from(new Uint8Array(buf))
+      .map((b) => b.toString(16).padStart(2, "0"))
+      .join("");
+  }
+
   private async ensureHydrated(): Promise<void> {
     if (this.hydrated) return;
     if (!this.hydratePromise) {
       this.hydratePromise = (async () => {
         try {
+          const nextEnvHash = await this.computeEnvHash();
+          const prevEnvHash = await this.ctx.storage.get<string>("container_env_hash");
+          if (prevEnvHash !== nextEnvHash) {
+            try {
+              await this.destroy();
+            } catch {
+              // Ignore if container was not running yet
+            }
+            await this.ctx.storage.put("container_env_hash", nextEnvHash);
+          }
           await this.startAndWaitForPorts();
           const obj = await this.env.WORLD_DATA.get(R2_DB_KEY);
           if (obj) {
