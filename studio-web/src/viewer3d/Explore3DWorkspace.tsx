@@ -380,6 +380,15 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
     () => scene.pickables.find((p) => p.instanceId === selectedEntityId) ?? null,
     [scene.pickables, selectedEntityId],
   );
+
+  // Keep a selected villager's floating 2D HUD label gliding smoothly above their head as they walk
+  useEffect(() => {
+    if (selectedPickable?.visualKind !== "inhabitant") return;
+    const id = window.setInterval(() => {
+      setCameraTick((n) => (n + 1) % 1000000);
+    }, 66);
+    return () => window.clearInterval(id);
+  }, [selectedPickable?.instanceId, selectedPickable?.visualKind]);
   const selectedInstance = useMemo(
     () => effectiveInstances.find((i) => i.instance_id === selectedEntityId) ?? null,
     [effectiveInstances, selectedEntityId],
@@ -785,7 +794,9 @@ export const Explore3DWorkspace: React.FC<Explore3DWorkspaceProps> = ({
                   className="v3d-monitor-row"
                   onClick={() => {
                     setSelectedEntityId(p.instanceId);
-                    rendererRef.current?.focusOnPoint(p.labelAnchor, 22);
+                    const anchor =
+                      rendererRef.current?.getLiveEntityAnchor(p.instanceId) ?? p.labelAnchor;
+                    rendererRef.current?.focusOnPoint(anchor, 22);
                   }}
                 >
                   <div className="inline-row">

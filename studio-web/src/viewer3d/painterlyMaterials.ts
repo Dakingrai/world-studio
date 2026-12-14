@@ -638,6 +638,7 @@ export interface PainterlyMaterialKit {
     grassBlade: THREE.MeshToonMaterial;
     flower: THREE.MeshToonMaterial;
     cropStalk: THREE.MeshToonMaterial;
+    riceStalk: THREE.MeshToonMaterial;
     rock: THREE.MeshToonMaterial;
     ground: THREE.MeshToonMaterial;
     cobble: THREE.MeshToonMaterial;
@@ -706,6 +707,7 @@ export function createPainterlyMaterialKit(): PainterlyMaterialKit {
     grassBlade: toon({ vertexColors: true, side: THREE.DoubleSide }, "grass", 0.14),
     flower: toon({}, "grass", 0.05),
     cropStalk: toon({ vertexColors: true, side: THREE.DoubleSide }, "tree", 0.045),
+    riceStalk: toon({ vertexColors: true, side: THREE.DoubleSide }, "grass", 0.085),
     rock: toon({ vertexColors: true }),
     ground: toon({ vertexColors: true }),
     cobble: toon({}),

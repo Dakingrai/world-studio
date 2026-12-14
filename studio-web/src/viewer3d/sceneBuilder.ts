@@ -771,7 +771,6 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
 
   const elevLayer = input.layers.find((l) => l.layer.layer_id === "elevation");
   const moistLayer = input.layers.find((l) => l.layer.layer_id === "soil_moisture");
-  const suitabilityLayers = input.layers.filter((l) => l.layer.layer_id.startsWith("suitability__"));
 
   const archByKey = new Map<string, RegisteredArchetype>();
   for (const a of input.archetypes) {
@@ -2119,32 +2118,7 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
           const tz = sampleTerrainZ(wx, wy);
           if (tz === null) continue;
 
-          let suitScore: number | null = null;
-          if (suitabilityLayers.length > 0) {
-            for (const sl of suitabilityLayers) {
-              const sv = sampleLayerAtWorldPoint(sl, chunkSizeM, wx, wy);
-              if (sv !== null && Number.isFinite(sv)) {
-                suitScore = suitScore === null ? sv : Math.max(suitScore, sv);
-              }
-            }
-          } else if (moistLayer) {
-            suitScore = sampleLayerAtWorldPoint(moistLayer, chunkSizeM, wx, wy);
-          } else {
-            suitScore = 0.65;
-          }
-          if (suitScore === null || suitScore < cfg.ambientFlora.minSuitability) continue;
-
-          const prob =
-            cfg.ambientFlora.maxProbability *
-            clamp(
-              (suitScore - cfg.ambientFlora.minSuitability) /
-                Math.max(0.05, 1.0 - cfg.ambientFlora.minSuitability),
-              0.15,
-              1.0,
-            );
-          if (hashUnitFloat(prngSeed, worldGx, worldGy, 37) > prob) continue;
-
-          // Skip river water & cobbled village lanes
+          // Compute distance to rivers first (also feeds stable year-round riparian tree suitability)
           let blocked = false;
           let minRiverDist = Number.POSITIVE_INFINITY;
           for (const seg of riverSegments) {
@@ -2156,6 +2130,45 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
             }
           }
           if (blocked) continue;
+
+          // Year-round stable suitability derived strictly from static terrain slope, riparian
+          // proximity, and deterministic spatial clustering — never from current-day seasonal layers
+          // so illustrative trees never pop in or out across days/seasons.
+          const zL = sampleUnmodifiedTerrainZ(wx - 8, wy) ?? tz;
+          const zR = sampleUnmodifiedTerrainZ(wx + 8, wy) ?? tz;
+          const zD = sampleUnmodifiedTerrainZ(wx, wy - 8) ?? tz;
+          const zU = sampleUnmodifiedTerrainZ(wx, wy + 8) ?? tz;
+          const localSlope = Math.hypot((zR - zL) / 16.0, (zU - zD) / 16.0);
+          const slopeFactor = clamp(1.0 - Math.max(0, localSlope - 0.25) * 1.15, 0.25, 1.0);
+          const riparianBoost = Number.isFinite(minRiverDist)
+            ? 0.32 * Math.exp(-Math.max(0, minRiverDist) / 55.0)
+            : 0.0;
+          // Smooth deterministic grove clustering on ~48m scale
+          const gScale = 48.0;
+          const gix = Math.floor(wx / gScale);
+          const giy = Math.floor(wy / gScale);
+          const gfx = wx / gScale - gix;
+          const gfy = wy / gScale - giy;
+          const gu = gfx * gfx * (3 - 2 * gfx);
+          const gv = gfy * gfy * (3 - 2 * gfy);
+          const n00 = hashUnitFloat(prngSeed, gix, giy, 131);
+          const n10 = hashUnitFloat(prngSeed, gix + 1, giy, 131);
+          const n01 = hashUnitFloat(prngSeed, gix, giy + 1, 131);
+          const n11 = hashUnitFloat(prngSeed, gix + 1, giy + 1, 131);
+          const groveNoise =
+            (n00 * (1 - gu) + n10 * gu) * (1 - gv) + (n01 * (1 - gu) + n11 * gu) * gv;
+          const suitScore = clamp((0.36 + 0.44 * groveNoise + riparianBoost) * slopeFactor, 0, 1);
+          if (suitScore < cfg.ambientFlora.minSuitability) continue;
+
+          const prob =
+            cfg.ambientFlora.maxProbability *
+            clamp(
+              (suitScore - cfg.ambientFlora.minSuitability) /
+                Math.max(0.05, 1.0 - cfg.ambientFlora.minSuitability),
+              0.15,
+              1.0,
+            );
+          if (hashUnitFloat(prngSeed, worldGx, worldGy, 37) > prob) continue;
 
           for (const path of placedAssets.paths) {
             for (let pi = 0; pi < path.points.length - 1; pi++) {
@@ -2308,15 +2321,23 @@ export function buildWorldScene3D(input: SceneBuildInput): WorldScene3D {
     target: [spineOriginX - 6, spineOriginY + 4, focusZ + 1.5],
   });
 
-  // Wide multi-chunk valley overview
+  // Wide multi-chunk valley overview (clamped to panoramic valley distance so it never hides in fog)
   const worldCx = 0.5 * (minX + maxX);
   const worldCy = 0.5 * (minY + maxY);
   const worldSpan = Math.max(120, Math.hypot(maxX - minX, maxY - minY));
+  const valleyTargetX = spineOriginX * 0.45 + worldCx * 0.55;
+  const valleyTargetY = spineOriginY * 0.45 + worldCy * 0.55;
+  const valleyTargetZ = (sampleTerrainZ(valleyTargetX, valleyTargetY) ?? focusZ) + 4;
+  const valleySpan = clamp(worldSpan * 0.48, 130, 260);
+  const valleyCamX = valleyTargetX - valleySpan * 0.58;
+  const valleyCamY = valleyTargetY - valleySpan * 0.68;
+  const valleyCamGroundZ = sampleTerrainZ(valleyCamX, valleyCamY) ?? focusZ;
+  const valleyCamZ = Math.max(valleyTargetZ + valleySpan * 0.38, valleyCamGroundZ + 44);
   cameraPresets.push({
     id: "wide_valley",
     label: "Wide Valley",
-    position: [worldCx - worldSpan * 0.42, worldCy - worldSpan * 0.52, focusZ + worldSpan * 0.42],
-    target: [worldCx, worldCy, focusZ + 4],
+    position: [valleyCamX, valleyCamY, valleyCamZ],
+    target: [valleyTargetX, valleyTargetY, valleyTargetZ],
   });
 
   return {

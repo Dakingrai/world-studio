@@ -961,36 +961,96 @@ export function buildCropFieldAsset(
     baseLight.lerp(col("#c29b52"), stress);
   }
 
-  const rowStep = field.isWetlandPaddy ? 1.85 : 2.25;
-  const plantH = 0.16 + prog * (field.isWetlandPaddy ? 1.05 : 1.45);
-  const plantR = 0.16 + prog * (field.isWetlandPaddy ? 0.34 : 0.48);
+  if (field.isWetlandPaddy) {
+    // Paddy rice: dense tidy rows of thin, upright, gently arching grass-like stalks (not blobs!)
+    if (prog > 0.02) {
+      const stalkH = 0.24 + prog * 1.02;
+      const tipDroop = isRipe ? 0.16 : 0.05 + prog * 0.06;
+      const tuftGeom = buildRiceTuftGeometry(tipDroop);
 
-  for (let wx = field.minX + 1.1; wx <= field.maxX - 1.1; wx += rowStep) {
-    for (let wy = field.minY + 1.1; wy <= field.maxY - 1.1; wy += rowStep) {
-      if (!pointInPolygon2D(wx, wy, ring)) continue;
-      const jx = wx + R(-0.28, 0.28);
-      const jy = wy + R(-0.28, 0.28);
-      const gz = sampleWorldZ(jx, jy);
-      const p3 = worldToThree(jx, jy, gz);
+      const placements: Array<[number, number, number, number, number, number]> = [];
+      const rowStep = 0.95;
+      const colStep = 0.95;
+      for (let wx = field.minX + 0.7; wx <= field.maxX - 0.7; wx += rowStep) {
+        for (let wy = field.minY + 0.7; wy <= field.maxY - 0.7; wy += colStep) {
+          if (!pointInPolygon2D(wx, wy, ring)) continue;
+          // Two slightly offset micro-tufts per rice hill for lush thin-stalk silhouette
+          for (let sub = 0; sub < 2; sub++) {
+            const jx = wx + R(-0.18, 0.18);
+            const jy = wy + R(-0.18, 0.18);
+            const gz = sampleWorldZ(jx, jy);
+            const hScale = stalkH * R(0.84, 1.16);
+            const wScale = R(0.85, 1.18);
+            const yaw = R(0, Math.PI * 2);
+            placements.push([jx, jy, gz, hScale, wScale, yaw]);
+          }
+        }
+      }
 
-      if (!field.isWetlandPaddy) {
+      if (placements.length > 0) {
+        const im = new THREE.InstancedMesh(tuftGeom, kit.materials.riceStalk, placements.length);
+        const m4 = new THREE.Matrix4();
+        const q = new THREE.Quaternion();
+        const e = new THREE.Euler();
+        const instCol = new THREE.Color();
+        const lushA = isRipe ? col("#d4ad3c") : col("#4c9836");
+        const lushB = isRipe ? col("#f2d464") : col("#8fd14f");
+        if (health < 0.98) {
+          const stress = (1 - health) * 0.72;
+          lushA.lerp(col("#94763a"), stress);
+          lushB.lerp(col("#cbb05c"), stress);
+        }
+
+        placements.forEach(([jx, jy, gz, hScale, wScale, yaw], idx) => {
+          const p3 = worldToThree(jx, jy, gz + 0.04);
+          e.set(R(-0.06, 0.06), yaw, R(-0.06, 0.06));
+          q.setFromEuler(e);
+          m4.compose(p3, q, new THREE.Vector3(wScale, hScale, wScale));
+          im.setMatrixAt(idx, m4);
+          instCol.copy(lushA).lerp(lushB, rng());
+          im.setColorAt(idx, instCol);
+        });
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.frustumCulled = false;
+        grp.add(im);
+      } else {
+        tuftGeom.dispose();
+      }
+    }
+  } else {
+    // Upland cultivated crops (e.g. cassava): tilled earth mounds + bushy leafy canopies
+    const rowStep = 2.25;
+    const plantH = 0.16 + prog * 1.45;
+    const plantR = 0.16 + prog * 0.48;
+
+    for (let wx = field.minX + 1.1; wx <= field.maxX - 1.1; wx += rowStep) {
+      for (let wy = field.minY + 1.1; wy <= field.maxY - 1.1; wy += rowStep) {
+        if (!pointInPolygon2D(wx, wy, ring)) continue;
+        const jx = wx + R(-0.28, 0.28);
+        const jy = wy + R(-0.28, 0.28);
+        const gz = sampleWorldZ(jx, jy);
+        const p3 = worldToThree(jx, jy, gz);
+
         // Warm tilled earth mound for upland cassava
         const mound = makeFoliageBlob(0.42, 0, col("#7d623f"), col("#a98c63"), R(0, 40), 0.35);
         mound.translate(p3.x, p3.y + 0.05, p3.z);
         bundGeoms.push(mound);
-      }
 
-      if (prog > 0.02) {
-        const crown = makeFoliageBlob(
-          plantR * R(0.86, 1.15),
-          1,
-          baseDark,
-          baseLight,
-          R(0, 99),
-          plantH / Math.max(0.2, plantR * 1.5),
-        );
-        crown.translate(p3.x, p3.y + plantH * 0.52, p3.z);
-        cropGeoms.push(crown);
+        if (prog > 0.02) {
+          const crown = makeFoliageBlob(
+            plantR * R(0.86, 1.15),
+            1,
+            baseDark,
+            baseLight,
+            R(0, 99),
+            plantH / Math.max(0.2, plantR * 1.5),
+          );
+          crown.translate(p3.x, p3.y + plantH * 0.52, p3.z);
+          cropGeoms.push(crown);
+        }
       }
     }
   }
@@ -1002,12 +1062,91 @@ export function buildCropFieldAsset(
   return grp;
 }
 
+/**
+ * Build a 5-stalk upright rice micro-tuft geometry (unit height 1.0, thin tapered blades fanning
+ * slightly outward with a subtle natural tip droop).
+ */
+function buildRiceTuftGeometry(tipDroop: number): THREE.BufferGeometry {
+  const positions: number[] = [];
+  const normals: number[] = [];
+  const colors: number[] = [];
+  const indices: number[] = [];
+
+  const stalkCount = 5;
+  const baseWidth = 0.036;
+  const midWidth = 0.026;
+  const upperWidth = 0.014;
+
+  for (let s = 0; s < stalkCount; s++) {
+    const ang = (s / stalkCount) * Math.PI * 2 + (s % 2 === 0 ? 0.12 : -0.1);
+    const cosA = Math.cos(ang);
+    const sinA = Math.sin(ang);
+    // Perpendicular vector for blade width
+    const px = -sinA;
+    const pz = cosA;
+
+    const baseOff = 0.045 + (s % 2) * 0.025;
+    const hMul = 0.86 + ((s * 37) % 10) * 0.028;
+    const lean = 0.14 + (s % 3) * 0.055;
+
+    const r0 = baseOff;
+    const r1 = baseOff + lean * 0.36;
+    const r2 = baseOff + lean * 0.82;
+    const r3 = baseOff + lean + tipDroop;
+
+    const y0 = 0.0;
+    const y1 = 0.36 * hMul;
+    const y2 = 0.72 * hMul;
+    const y3 = (1.0 - tipDroop * 0.35) * hMul;
+
+    const vBase = positions.length / 3;
+    const pushV = (x: number, y: number, z: number, shade: number) => {
+      positions.push(x, y, z);
+      normals.push(cosA * 0.3, 0.95, sinA * 0.3);
+      colors.push(shade, shade, shade);
+    };
+
+    // Base pair (0, 1)
+    pushV(cosA * r0 - px * baseWidth, y0, sinA * r0 - pz * baseWidth, 0.56);
+    pushV(cosA * r0 + px * baseWidth, y0, sinA * r0 + pz * baseWidth, 0.56);
+    // Mid pair (2, 3)
+    pushV(cosA * r1 - px * midWidth, y1, sinA * r1 - pz * midWidth, 0.76);
+    pushV(cosA * r1 + px * midWidth, y1, sinA * r1 + pz * midWidth, 0.76);
+    // Upper pair (4, 5)
+    pushV(cosA * r2 - px * upperWidth, y2, sinA * r2 - pz * upperWidth, 0.92);
+    pushV(cosA * r2 + px * upperWidth, y2, sinA * r2 + pz * upperWidth, 0.92);
+    // Pointed tip (6)
+    pushV(cosA * r3, y3, sinA * r3, 1.04);
+
+    indices.push(
+      vBase + 0, vBase + 1, vBase + 2,
+      vBase + 1, vBase + 3, vBase + 2,
+      vBase + 2, vBase + 3, vBase + 4,
+      vBase + 3, vBase + 5, vBase + 4,
+      vBase + 4, vBase + 5, vBase + 6,
+    );
+  }
+
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
+  g.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
+  g.setIndex(indices);
+  return g;
+}
+
 /* ---------- 4. People (Style-Test-02 Villagers Scaled by Age) ---------- */
 
 export interface AnimatedVillagerHandle {
+  instanceId: string;
   group: THREE.Group;
-  head: THREE.Mesh;
+  headGroup: THREE.Group;
+  leftLeg: THREE.Mesh;
+  rightLeg: THREE.Mesh;
+  leftArm: THREE.Mesh;
   rightArm: THREE.Mesh;
+  hasBasket: boolean;
+  heightScale: number;
   phase: number;
 }
 
@@ -1062,25 +1201,34 @@ export function buildPersonAsset(
   La.position.set(-0.24, 1.5, 0);
   Ra.position.set(0.24, 1.5, 0);
 
+  const headGroup = new THREE.Group();
+  headGroup.position.y = 1.7;
+
   const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 14, 10), mt(skin));
-  head.position.y = 1.7;
   const hair = new THREE.Mesh(
     new THREE.SphereGeometry(0.142, 14, 10, 0, Math.PI * 2, 0, Math.PI * 0.56),
     mt(hairCol),
   );
-  hair.position.set(0, 1.71, -0.01);
+  hair.position.set(0, 0.01, -0.01);
   hair.rotation.x = -0.3;
 
-  parts.push(L, Rl, body, La, Ra, head, hair);
-
+  const headParts: THREE.Mesh[] = [head, hair];
   if (wearsHat) {
     const hm = mt(pick(HAT_PALETTE));
     const br = new THREE.Mesh(new THREE.CylinderGeometry(0.27, 0.27, 0.025, 16), hm);
-    br.position.y = 1.8;
+    br.position.y = 0.1;
     const cr = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.15, 0.13, 14), hm);
-    cr.position.y = 1.86;
-    parts.push(br, cr);
+    cr.position.y = 0.16;
+    headParts.push(br, cr);
   }
+  for (const hp of headParts) {
+    hp.castShadow = true;
+    hp.receiveShadow = true;
+    headGroup.add(hp);
+  }
+  g.add(headGroup);
+
+  parts.push(L, Rl, body, La, Ra);
   if (carriesBasket) {
     const bk = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.12, 0.16, 10), mt("#b98a4e"));
     bk.position.set(0, -0.62, 0.1);
@@ -1099,9 +1247,15 @@ export function buildPersonAsset(
   g.scale.setScalar(spec.heightScale);
 
   return {
+    instanceId: spec.instanceId,
     group: g,
-    head,
+    headGroup,
+    leftLeg: L,
+    rightLeg: Rl,
+    leftArm: La,
     rightArm: Ra,
+    hasBasket: carriesBasket,
+    heightScale: spec.heightScale,
     phase: rng() * Math.PI * 2,
   };
 }
@@ -1417,14 +1571,38 @@ export function buildPainterlyTerrainAndMeadow(
   const G2 = col("#93bf4c");
   const G3 = col("#c4cf62");
   const G4 = col("#3f7a32");
-  const DRY_GOLD = col("#c4b45e");
+  const LUSH_DEEP = col("#32722b");
+  const DRY_STRAW = col("#d9be62");
+  const DRY_OCHRE = col("#c6a04c");
+  const DRY_TAN = col("#b4904f");
   const DIRT = col("#c9b78e");
   const BANK_SAND = col("#c8b68e");
+  const HORIZON_MIST = col("#c9e0ec");
   const tmpCol = new THREE.Color();
+  const dryGroundCol = new THREE.Color();
+
+  // Map soil_moisture [0..1] to dryness [0..1] (0 = lush monsoon >= 0.58; 1 = dry season <= 0.14)
+  const moistureDryness = (moist: number | null): number => {
+    if (!opts.showMoistureOverlay || moist === null || !Number.isFinite(moist)) return 0.0;
+    return sstep(0.58, 0.14, moist);
+  };
+  const moistureWetness = (moist: number | null): number => {
+    if (!opts.showMoistureOverlay || moist === null || !Number.isFinite(moist)) return 0.0;
+    return sstep(0.66, 0.94, moist);
+  };
 
   const sortedChunks = [...opts.activeChunks].sort();
   const terrainGeoms: THREE.BufferGeometry[] = [];
   const subdiv = 64;
+
+  let authMinX = Number.POSITIVE_INFINITY;
+  let authMinY = Number.POSITIVE_INFINITY;
+  let authMaxX = Number.NEGATIVE_INFINITY;
+  let authMaxY = Number.NEGATIVE_INFINITY;
+  let moistSum = 0;
+  let moistCount = 0;
+  let elevSum = 0;
+  let elevCount = 0;
 
   for (const cKey of sortedChunks) {
     const [sx, sy] = cKey.split(":");
@@ -1432,6 +1610,10 @@ export function buildPainterlyTerrainAndMeadow(
     const cy = Number(sy);
     const x0 = cx * opts.chunkSizeM;
     const y0 = cy * opts.chunkSizeM;
+    authMinX = Math.min(authMinX, x0);
+    authMinY = Math.min(authMinY, y0);
+    authMaxX = Math.max(authMaxX, x0 + opts.chunkSizeM);
+    authMaxY = Math.max(authMaxY, y0 + opts.chunkSizeM);
     const step = opts.chunkSizeM / subdiv;
 
     const cols = subdiv + 1;
@@ -1452,6 +1634,8 @@ export function buildPainterlyTerrainAndMeadow(
         if (wz === null) continue;
 
         validVert[vIdx] = 1;
+        elevSum += wz;
+        elevCount++;
         const p3 = worldToThree(wx, wy, wz);
         positions.set([p3.x, p3.y, p3.z], vIdx * 3);
 
@@ -1465,11 +1649,20 @@ export function buildPainterlyTerrainAndMeadow(
 
         if (opts.showMoistureOverlay) {
           const moist = sceneData.sampleMoisture(checkX, checkY);
-          if (moist !== null) {
-            if (moist < 0.36) {
-              tmpCol.lerp(DRY_GOLD, clamp01((0.36 - moist) / 0.26) * 0.62);
-            } else if (moist > 0.65) {
-              tmpCol.lerp(G4, clamp01((moist - 0.65) / 0.35) * 0.32);
+          if (moist !== null && Number.isFinite(moist)) {
+            moistSum += moist;
+            moistCount++;
+            const dry = moistureDryness(moist);
+            const wet = moistureWetness(moist);
+            if (dry > 0.001) {
+              dryGroundCol
+                .copy(DRY_OCHRE)
+                .lerp(DRY_STRAW, sstep(0.32, 0.74, n))
+                .lerp(DRY_TAN, sstep(0.55, 0.22, n2) * 0.5);
+              tmpCol.lerp(dryGroundCol, dry * 0.88);
+            }
+            if (wet > 0.001) {
+              tmpCol.lerp(LUSH_DEEP, wet * 0.36);
             }
           }
         }
@@ -1516,28 +1709,150 @@ export function buildPainterlyTerrainAndMeadow(
   const terrainMesh = buildMergedMesh(terrainGeoms, kit, "ground", false);
   if (terrainMesh) grp.add(terrainMesh);
 
-  // Distant painterly backdrop hills around the outer horizon (purely atmospheric horizon framing)
-  {
-    const hillList: THREE.BufferGeometry[] = [];
-    const bounds = sceneData.worldBounds;
-    const cx3 = 0.5 * (bounds.min[0] + bounds.max[0]);
-    const cz3 = -0.5 * (bounds.min[1] + bounds.max[1]);
-    const outerR = Math.max(210, 0.5 * Math.hypot(bounds.max[0] - bounds.min[0], bounds.max[1] - bounds.min[1]) + 75);
-    const baseZ = bounds.min[2] - 4.0;
-    const hA = col("#76a548");
-    const hB = col("#bcc95e");
-    const hC = col("#557f3e");
+  const meanMoisture = moistCount > 0 ? moistSum / moistCount : null;
+  const meanDryness = moistureDryness(meanMoisture);
+  const meanElev = elevCount > 0 ? elevSum / elevCount : sceneData.worldBounds.min[2];
 
-    for (let hi = 0; hi < 12; hi++) {
-      const ang = (hi / 12) * Math.PI * 2 + 0.25;
-      const dist = outerR + (hi % 3) * 38;
+  // Seamless atmospheric horizon skirt + layered rolling hills beyond the authored area
+  // (purely outside authored chunk bounds so ADR-002 interior unknown holes stay untouched)
+  if (Number.isFinite(authMinX) && Number.isFinite(authMaxX)) {
+    const skirtGeoms: THREE.BufferGeometry[] = [];
+    const perimSegs = 128;
+    const ringDists = [0, 12, 32, 68, 120, 190, 280, 400, 560];
+    const halfW = 0.5 * (authMaxX - authMinX);
+    const halfH = 0.5 * (authMaxY - authMinY);
+    const midX = 0.5 * (authMinX + authMaxX);
+    const midY = 0.5 * (authMinY + authMaxY);
+
+    // Map perimeter fraction u in [0, 1) around the authored rectangle counter-clockwise
+    const perimeterPoint = (u: number): [number, number, number, number] => {
+      const t = ((u % 1) + 1) % 1;
+      const side = Math.floor(t * 4);
+      const f = t * 4 - side;
+      if (side === 0) {
+        return [authMinX + f * (authMaxX - authMinX), authMinY, 0, -1];
+      }
+      if (side === 1) {
+        return [authMaxX, authMinY + f * (authMaxY - authMinY), 1, 0];
+      }
+      if (side === 2) {
+        return [authMaxX - f * (authMaxX - authMinX), authMaxY, 0, 1];
+      }
+      return [authMinX, authMaxY - f * (authMaxY - authMinY), -1, 0];
+    };
+
+    const ringCount = ringDists.length;
+    const colsPerRing = perimSegs + 1;
+    const sPos = new Float32Array(ringCount * colsPerRing * 3);
+    const sCol = new Float32Array(ringCount * colsPerRing * 3);
+
+    const hA = col("#74a348").lerp(col("#c9a955"), meanDryness * 0.82);
+    const hB = col("#b8c85e").lerp(col("#ddc674"), meanDryness * 0.85);
+    const hC = col("#4f7b3a").lerp(col("#9e8344"), meanDryness * 0.78);
+
+    // Pre-sample edge heights and moistures around the perimeter for seamless attachment
+    const edgeHeights = new Float32Array(colsPerRing);
+    const edgeDryness = new Float32Array(colsPerRing);
+    for (let s = 0; s < colsPerRing; s++) {
+      const u = (s % perimSegs) / perimSegs;
+      const [bx, by] = perimeterPoint(u);
+      const inX = Math.max(authMinX + 0.05, Math.min(authMaxX - 0.05, bx));
+      const inY = Math.max(authMinY + 0.05, Math.min(authMaxY - 0.05, by));
+      edgeHeights[s] = sampleWorldGroundZ(inX, inY) ?? meanElev;
+      edgeDryness[s] = moistureDryness(sceneData.sampleMoisture(inX, inY));
+    }
+
+    for (let ri = 0; ri < ringCount; ri++) {
+      const dist = ringDists[ri];
+      const outBlend = sstep(0, 95, dist);
+      const farBlend = sstep(160, 520, dist);
+      const mistFade = sstep(240, 540, dist);
+
+      for (let s = 0; s < colsPerRing; s++) {
+        const u = (s % perimSegs) / perimSegs;
+        const [bx, by] = perimeterPoint(u);
+        // Smooth radial outward direction from rectangle center so corners fan out cleanly without overlap
+        const dx = bx - midX;
+        const dy = by - midY;
+        const dLen = Math.max(1e-4, Math.hypot(dx, dy));
+        const rx = dx / dLen;
+        const ry = dy / dLen;
+
+        // Expand outward smoothly; at dist = 0 we sit flush on the authored edge
+        const wx = bx + rx * dist;
+        const wy = by + ry * dist;
+
+        const baseZ = edgeHeights[s];
+        const f1 = fbm(wx * 0.008 + 2.1, wy * 0.008 + 5.7);
+        const f2 = fbm(wx * 0.022 + 9.3, wy * 0.022 + 1.4);
+        // Keep river valleys slightly lower where rivers exit the authored area
+        const dRiv = riverClearance(wx, wy);
+        const valleyPass = sstep(6.0, 55.0, dRiv);
+        const foothillH = (f1 * 28.0 + f2 * 10.0 - 6.0) * outBlend * valleyPass;
+        const ridgeH = (12.0 + f1 * 48.0) * farBlend * (0.35 + 0.65 * valleyPass);
+        const wz = baseZ - (ri === 0 ? 0.12 : 0.0) + foothillH + ridgeH;
+
+        const p3 = worldToThree(wx, wy, wz);
+        const vIdx = ri * colsPerRing + s;
+        sPos.set([p3.x, p3.y, p3.z], vIdx * 3);
+
+        // Match ground vertex color at dist = 0, then blend into rolling hills & horizon haze
+        const localDry = edgeDryness[s] * (1 - outBlend) + meanDryness * outBlend;
+        const n = fbm(wx * 0.11, wy * 0.11);
+        const n2 = fbm(wx * 0.025, wy * 0.025);
+        tmpCol
+          .copy(G1)
+          .lerp(G2, sstep(0.38, 0.7, n))
+          .lerp(G4, sstep(0.42, 0.2, n) * 0.5);
+        if (localDry > 0.001) {
+          dryGroundCol.copy(DRY_OCHRE).lerp(DRY_STRAW, sstep(0.32, 0.74, n));
+          tmpCol.lerp(dryGroundCol, localDry * 0.88);
+        }
+        const stripe = Math.sin(wx * 0.03 + wy * 0.025 + n2 * 6.0) * 0.5 + 0.5;
+        dryGroundCol
+          .copy(hA)
+          .lerp(hB, sstep(0.42, 0.8, stripe) * 0.65)
+          .lerp(hC, sstep(0.52, 0.24, n2) * 0.55);
+        tmpCol.lerp(dryGroundCol, outBlend * 0.85);
+        tmpCol.lerp(HORIZON_MIST, mistFade * 0.78);
+
+        sCol.set([tmpCol.r, tmpCol.g, tmpCol.b], vIdx * 3);
+      }
+    }
+
+    const sIdx: number[] = [];
+    for (let ri = 0; ri < ringCount - 1; ri++) {
+      for (let s = 0; s < perimSegs; s++) {
+        const a = ri * colsPerRing + s;
+        const b = a + 1;
+        const c = (ri + 1) * colsPerRing + s;
+        const d = c + 1;
+        // Counter-clockwise perimeter expanding outward -> (a, c, d, a, d, b) points +Y up in Three.js
+        sIdx.push(a, c, d, a, d, b);
+      }
+    }
+    const skirtGeom = new THREE.BufferGeometry();
+    skirtGeom.setAttribute("position", new THREE.BufferAttribute(sPos, 3));
+    skirtGeom.setAttribute("color", new THREE.BufferAttribute(sCol, 3));
+    skirtGeom.setIndex(sIdx);
+    skirtGeom.computeVertexNormals();
+    skirtGeoms.push(skirtGeom);
+
+    // Layered painterly distant hill silhouettes seated cleanly on top of the outer skirt
+    const cx3 = midX;
+    const cz3 = -midY;
+    const outerR = Math.hypot(halfW, halfH) + 145;
+    const hillBaseZ = meanElev - 6.0;
+    for (let hi = 0; hi < 14; hi++) {
+      const ang = (hi / 14) * Math.PI * 2 + 0.2;
+      const dist = outerR + (hi % 3) * 58;
       const hx = cx3 + Math.cos(ang) * dist;
       const hz = cz3 + Math.sin(ang) * dist;
-      const sx = R(75, 130);
-      const sy = R(26, 46);
-      const sz = R(65, 110);
+      const sx = R(95, 165);
+      const sy = R(32, 62);
+      const sz = R(85, 145);
 
-      let g: THREE.BufferGeometry = new THREE.SphereGeometry(1, 36, 14, 0, Math.PI * 2, 0, Math.PI / 2);
+      let g: THREE.BufferGeometry = new THREE.SphereGeometry(1, 28, 12, 0, Math.PI * 2, 0, Math.PI / 2);
       g.deleteAttribute("normal");
       g.deleteAttribute("uv");
       g = BGU.mergeVertices(g);
@@ -1551,21 +1866,23 @@ export function buildPainterlyTerrainAndMeadow(
         const k = 1 + (vnoise(vx * 3 + o, vz * 3) - 0.5) * 0.25;
         const wx2 = hx + vx * sx;
         const wz2 = hz + vz * sz;
-        p.setXYZ(i, wx2, baseZ + vy * sy * k, wz2);
-        const f = fbm(wx2 * 0.025, wz2 * 0.025);
-        const stripe = Math.sin(wx2 * 0.05 + wz2 * 0.035 + f * 6) * 0.5 + 0.5;
+        p.setXYZ(i, wx2, hillBaseZ + vy * sy * k, wz2);
+        const f = fbm(wx2 * 0.022, wz2 * 0.022);
+        const stripe = Math.sin(wx2 * 0.04 + wz2 * 0.03 + f * 6) * 0.5 + 0.5;
         tmpCol
           .copy(hA)
           .lerp(hB, sstep(0.45, 0.8, stripe) * 0.7)
-          .lerp(hC, sstep(0.5, 0.25, f) * 0.6);
+          .lerp(hC, sstep(0.5, 0.25, f) * 0.6)
+          .lerp(HORIZON_MIST, 0.28);
         cc.set([tmpCol.r, tmpCol.g, tmpCol.b], i * 3);
       }
       g.computeVertexNormals();
       g.setAttribute("color", new THREE.BufferAttribute(cc, 3));
-      hillList.push(g);
+      skirtGeoms.push(g);
     }
-    const hillsMesh = buildMergedMesh(hillList, kit, "ground", false);
-    if (hillsMesh) grp.add(hillsMesh);
+
+    const horizonMesh = buildMergedMesh(skirtGeoms, kit, "ground", false);
+    if (horizonMesh) grp.add(horizonMesh);
   }
 
   // Swaying Instanced Grass Blades & Wildflower Clusters (when Illustrative Vegetation is enabled)
@@ -1604,9 +1921,19 @@ export function buildPainterlyTerrainAndMeadow(
       "#73a640",
       "#c2cc60",
     ].map(col);
+    const dryGrassPal = [
+      "#d9be5e",
+      "#cbb04e",
+      "#e2cc74",
+      "#bfa048",
+      "#d4b354",
+      "#c8ab52",
+      "#e0c568",
+    ].map(col);
     const m4 = new THREE.Matrix4();
     const q = new THREE.Quaternion();
     const e = new THREE.Euler();
+    const bladeCol = new THREE.Color();
 
     let count = 0;
     let guard = 0;
@@ -1627,9 +1954,25 @@ export function buildPainterlyTerrainAndMeadow(
       const p3 = worldToThree(wx, wy, gz - 0.02);
       e.set(R(-0.22, 0.22), R(0, 6.28), R(-0.22, 0.22));
       q.setFromEuler(e);
-      m4.compose(p3, q, new THREE.Vector3(s * 1.4, s * R(0.9, 1.7), s));
+      const hMul = R(0.9, 1.7);
+      const palIdx = (rng() * grassPal.length) | 0;
+
+      // Drive grass color & subtle height directly from local soil_moisture (positions stay stable!)
+      const moist = opts.showMoistureOverlay ? sceneData.sampleMoisture(wx, wy) : null;
+      const dry = moistureDryness(moist);
+      const wet = moistureWetness(moist);
+      const dryHeightScale = 1.0 - 0.24 * dry;
+
+      m4.compose(p3, q, new THREE.Vector3(s * 1.4, s * hMul * dryHeightScale, s));
       im.setMatrixAt(count, m4);
-      im.setColorAt(count, pick(grassPal));
+
+      bladeCol.copy(grassPal[palIdx]);
+      if (dry > 0.001) {
+        bladeCol.lerp(dryGrassPal[palIdx], dry * 0.92);
+      } else if (wet > 0.001) {
+        bladeCol.lerp(LUSH_DEEP, wet * 0.22);
+      }
+      im.setColorAt(count, bladeCol);
       count++;
     }
     im.count = count;
@@ -1639,8 +1982,9 @@ export function buildPainterlyTerrainAndMeadow(
     im.frustumCulled = false;
     grp.add(im);
 
-    // Wildflower clusters around village meadows & path margins
+    // Wildflower clusters around village meadows & path margins (shrinking/warming naturally in dry season)
     const flowerCols = ["#f06aa0", "#f5d64a", "#fbf6ea", "#b99de6", "#e8466f", "#ffb04a"].map(col);
+    const dryFlowerCol = col("#dcc77a");
     const flowers: Array<[THREE.Vector3, THREE.Color, number]> = [];
     for (let cl = 0; cl < 85; cl++) {
       const a = R(0, Math.PI * 2);
@@ -1657,11 +2001,14 @@ export function buildPainterlyTerrainAndMeadow(
         if (pathClearance(wx, wy) < 0.35 || riverClearance(wx, wy) < 0.6 || inBuildingOrField(wx, wy, 0.45)) {
           continue;
         }
-        flowers.push([
-          worldToThree(wx, wy, gz + R(0.14, 0.32)),
-          rng() < 0.85 ? clusterCol : pick(flowerCols),
-          R(0.85, 1.35),
-        ]);
+        const baseFlowerCol = rng() < 0.85 ? clusterCol : pick(flowerCols);
+        const baseScale = R(0.85, 1.35);
+        const yOff = R(0.14, 0.32);
+        const moist = opts.showMoistureOverlay ? sceneData.sampleMoisture(wx, wy) : null;
+        const dry = moistureDryness(moist);
+        const fCol = baseFlowerCol.clone().lerp(dryFlowerCol, dry * 0.72);
+        const fScale = baseScale * (1.0 - 0.58 * dry);
+        flowers.push([worldToThree(wx, wy, gz + yOff * (1.0 - 0.3 * dry)), fCol, fScale]);
       }
     }
     if (flowers.length > 0) {
@@ -1697,8 +2044,4 @@ export function buildPainterlyTerrainAndMeadow(
   }
 
   return { group: grp, sampleThreeGroundY, sampleWorldGroundZ };
-}
-
-function clamp01(v: number): number {
-  return v < 0 ? 0 : v > 1 ? 1 : v;
 }

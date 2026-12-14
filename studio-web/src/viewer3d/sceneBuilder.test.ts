@@ -754,4 +754,82 @@ describe("M4a Read-Only 3D Scene Builder & Orbit Ray-Picking", () => {
     expect(abovePreset).toBeDefined();
     expect(abovePreset!.position[2]).toBeGreaterThan(walkCamZ + 20);
   });
+
+  it("keeps illustrative trees invariant across wet vs dry seasons and keeps Wide Valley within clear view", () => {
+    const elevTile = createEmptyTile(8);
+    elevTile.valid.fill(1);
+    elevTile.values.fill(18.0);
+
+    const makeRaster = (layerId: string, fillVal: number): LayerRenderState => {
+      const t = createEmptyTile(8);
+      t.valid.fill(1);
+      t.values.fill(fillVal);
+      return {
+        layer: {
+          world_id: "w1",
+          layer_id: layerId,
+          name: layerId,
+          kind: "derived",
+          cell_size_m: 32,
+          si_unit: "1",
+          value_min: 0,
+          value_max: 1,
+        },
+        visible: true,
+        opacity: 1,
+        chunks: new Map([[chunkKey(0, 0), t]]),
+      };
+    };
+
+    const elevLayer: LayerRenderState = {
+      layer: {
+        world_id: "w1",
+        layer_id: "elevation",
+        name: "Elevation",
+        kind: "authored",
+        cell_size_m: 32,
+        si_unit: "m",
+        value_min: null,
+        value_max: null,
+      },
+      visible: true,
+      opacity: 1,
+      chunks: new Map([[chunkKey(0, 0), elevTile]]),
+    };
+
+    const wetScene = buildWorldScene3D({
+      chunkSizeM: 256,
+      activeChunks: new Set([chunkKey(0, 0)]),
+      layers: [elevLayer, makeRaster("soil_moisture", 0.9), makeRaster("suitability__paddy_rice__v1", 0.95)],
+      archetypes: TEST_ARCHETYPES,
+      definitions: TEST_DEFINITIONS,
+      instances: [],
+      prngSeed: 42,
+      showAmbientFlora: true,
+    });
+
+    const dryScene = buildWorldScene3D({
+      chunkSizeM: 256,
+      activeChunks: new Set([chunkKey(0, 0)]),
+      layers: [elevLayer, makeRaster("soil_moisture", 0.08), makeRaster("suitability__paddy_rice__v1", 0.02)],
+      archetypes: TEST_ARCHETYPES,
+      definitions: TEST_DEFINITIONS,
+      instances: [],
+      prngSeed: 42,
+      showAmbientFlora: true,
+    });
+
+    expect(wetScene.placedAssets.ambientTrees.length).toBeGreaterThan(0);
+    expect(dryScene.placedAssets.ambientTrees).toEqual(wetScene.placedAssets.ambientTrees);
+
+    const widePreset = wetScene.cameraPresets.find((p) => p.id === "wide_valley");
+    expect(widePreset).toBeDefined();
+    const camDist = Math.hypot(
+      widePreset!.position[0] - widePreset!.target[0],
+      widePreset!.position[1] - widePreset!.target[1],
+      widePreset!.position[2] - widePreset!.target[2],
+    );
+    expect(camDist).toBeGreaterThan(80);
+    expect(camDist).toBeLessThan(340);
+  });
 });

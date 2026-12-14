@@ -48,6 +48,13 @@ import {
   buildSchoolhouseAsset,
   worldToThree,
 } from "./villageAssetKit";
+import {
+  type VillagerMotionState,
+  type VillagerNavigationContext,
+  buildNavigationContext,
+  createVillagerMotionState,
+  stepVillagerMotion,
+} from "./villagerMotion";
 
 export interface ThreeRendererOptions {
   onCameraChange?: () => void;
@@ -117,8 +124,12 @@ export class ThreeVillageRenderer {
   private butterflies: FlutterButterfly[] = [];
   private motes: { points: THREE.Points; basePositions: Float32Array } | null = null;
   private villagers: AnimatedVillagerHandle[] = [];
+  private villagerById = new Map<string, AnimatedVillagerHandle>();
+  private villagerMotion = new Map<string, VillagerMotionState>();
+  private villagerNav: VillagerNavigationContext = { paths: [], buildings: [], rivers: [] };
 
   private sampleThreeGroundY: (tx: number, tz: number) => number | null = () => null;
+  private sampleWorldFallbackZ: (wx: number, wy: number) => number | null = () => null;
   private villageFocusThree = new THREE.Vector3(75, 12, -80);
   private lastStaticKey = "";
   private sunTimeHours = 10.5;
@@ -160,10 +171,10 @@ export class ThreeVillageRenderer {
     const haze = col("#cfe6f3");
     this.scene = new THREE.Scene();
     this.scene.background = haze;
-    this.fog = new THREE.Fog(haze, 85, 440);
+    this.fog = new THREE.Fog(haze, 140, 680);
     this.scene.fog = this.fog;
 
-    this.camera = new THREE.PerspectiveCamera(42, 16 / 10, 0.2, 1600);
+    this.camera = new THREE.PerspectiveCamera(42, 16 / 10, 0.2, 2400);
     this.camera.up.set(0, 1, 0);
     this.camera.position.set(75, 14, -36);
 
@@ -217,7 +228,7 @@ export class ThreeVillageRenderer {
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.08;
     this.controls.minDistance = 2.0;
-    this.controls.maxDistance = 520;
+    this.controls.maxDistance = 850;
     this.controls.maxPolarAngle = Math.PI * 0.495;
     this.controls.minPolarAngle = 0.08;
     this.controls.screenSpacePanning = false;
@@ -403,13 +414,40 @@ export class ThreeVillageRenderer {
     }
 
     for (const v of this.villagers) {
-      v.head.rotation.y = Math.sin(t * 0.42 + v.phase) * 0.35;
-      v.rightArm.rotation.x = Math.sin(t * 0.8 + v.phase) * 0.06;
-      v.rightArm.rotation.z = 0.07;
+      const motion = this.villagerMotion.get(v.instanceId);
+      if (!motion) continue;
+      const pose = stepVillagerMotion(motion, dt, t, this.villagerNav);
+      const gy =
+        this.sampleThreeGroundY(pose.x, -pose.y) ??
+        this.sampleWorldFallbackZ(pose.x, pose.y) ??
+        v.group.position.y;
+      v.group.position.set(pose.x, gy + pose.bounceM, -pose.y);
+      v.group.rotation.y = pose.yawRad;
+      v.group.rotation.z = pose.bodyRollRad;
+      v.leftLeg.rotation.x = pose.leftLegRotX;
+      v.rightLeg.rotation.x = pose.rightLegRotX;
+      v.leftArm.rotation.x = pose.leftArmRotX;
+      v.rightArm.rotation.x = pose.rightArmRotX;
+      v.rightArm.rotation.z = pose.rightArmRotZ;
+      v.headGroup.rotation.y = pose.headYawRad;
     }
 
     this.skyDome.position.copy(this.camera.position);
+    this.updateAdaptiveFog();
     this.composer.render();
+  }
+
+  /** Scale distance fog gently with camera altitude/orbit distance so Wide Valley stays clear while keeping soft horizon fade. */
+  private updateAdaptiveFog(): void {
+    const camDist = this.camera.position.distanceTo(this.controls.target);
+    const camAlt = Math.max(0, this.camera.position.y - this.villageFocusThree.y);
+    const pullBack = Math.max(camDist, camAlt * 1.45);
+    const near = Math.max(130, pullBack * 1.15 + 65);
+    const far = Math.max(660, pullBack * 3.2 + 340);
+    this.fog.near = near;
+    this.fog.far = far;
+    this.kit.materials.water.uniforms.uFogNear.value = near;
+    this.kit.materials.water.uniforms.uFogFar.value = far;
   }
 
   setViewportSize(widthPx: number, heightPx: number): void {
@@ -456,11 +494,21 @@ export class ThreeVillageRenderer {
     );
 
     const focMoist = sceneData.sampleMoisture(sceneData.villageFocus[0], sceneData.villageFocus[1]);
-    const moistBucket = opts.showMoistureOverlay && focMoist !== null ? Math.round(focMoist * 18) : -1;
+    const bMin = sceneData.worldBounds.min;
+    const bMax = sceneData.worldBounds.max;
+    const midMoist = sceneData.sampleMoisture(0.5 * (bMin[0] + bMax[0]), 0.5 * (bMin[1] + bMax[1]));
+    const uplandMoist = sceneData.sampleMoisture(
+      bMin[0] + 0.78 * (bMax[0] - bMin[0]),
+      bMin[1] + 0.78 * (bMax[1] - bMin[1]),
+    );
+    const bucket = (m: number | null) => (m !== null ? Math.round(m * 32) : -1);
+    const moistSig = opts.showMoistureOverlay
+      ? `m${bucket(focMoist)}_${bucket(midMoist)}_${bucket(uplandMoist)}`
+      : "mOff";
     const structSig = [
       opts.worldId,
       [...opts.activeChunks].sort().join(","),
-      opts.showMoistureOverlay ? `m${moistBucket}` : "mOff",
+      moistSig,
       opts.showAmbientFlora ? "flora1" : "flora0",
       opts.verticalExaggeration.toFixed(2),
       opts.prngSeed,
@@ -476,6 +524,12 @@ export class ThreeVillageRenderer {
 
     if (structSig !== this.lastStaticKey) {
       this.lastStaticKey = structSig;
+      this.villagerNav = buildNavigationContext(
+        sceneData.placedAssets.paths,
+        sceneData.placedAssets.buildings,
+        sceneData.placedAssets.rivers,
+      );
+      this.villagerMotion.clear();
       this.rebuildStaticScene(sceneData, opts);
       this.applySunPosition();
     }
@@ -564,6 +618,8 @@ export class ThreeVillageRenderer {
     disposeGroupGeometries(this.dynamicWorldGroup);
     this.dynamicWorldGroup.clear();
     this.villagers = [];
+    this.villagerById.clear();
+    this.sampleWorldFallbackZ = sceneData.sampleTerrainZ;
 
     const sampleWorldZ = (wx: number, wy: number): number =>
       this.sampleThreeGroundY(wx, -wy) ?? sceneData.sampleTerrainZ(wx, wy) ?? 0;
@@ -580,12 +636,39 @@ export class ThreeVillageRenderer {
       this.dynamicWorldGroup.add(buildCropFieldAsset(field, this.kit, sampleWorldZ));
     }
 
-    // Villagers scaled by inhabitant_age
-    for (const person of sceneData.placedAssets.people) {
+    // Villagers scaled by inhabitant_age with persistent locomotion state across clock ticks
+    const seenIds = new Set<string>();
+    const people = sceneData.placedAssets.people;
+    for (let i = 0; i < people.length; i++) {
+      const person = people[i];
+      seenIds.add(person.instanceId);
       const gz = sampleWorldZ(person.x, person.y);
       const handle = buildPersonAsset({ ...person, z: gz }, this.kit);
+
+      let motion = this.villagerMotion.get(person.instanceId);
+      const authoredMoved =
+        motion &&
+        person.placementKind === "authored" &&
+        Math.hypot(motion.anchorX - person.x, motion.anchorY - person.y) > 0.25;
+      if (!motion || authoredMoved) {
+        motion = createVillagerMotionState(person, handle.hasBasket, this.villagerNav, i);
+        this.villagerMotion.set(person.instanceId, motion);
+      } else {
+        motion.ageYears = person.ageYears;
+        motion.heightScale = person.heightScale;
+        motion.hasBasket = handle.hasBasket;
+      }
+
+      const liveZ = sampleWorldZ(motion.x, motion.y);
+      handle.group.position.set(motion.x, liveZ, -motion.y);
+      handle.group.rotation.y = motion.yawRad;
+
       this.villagers.push(handle);
+      this.villagerById.set(person.instanceId, handle);
       this.dynamicWorldGroup.add(handle.group);
+    }
+    for (const id of this.villagerMotion.keys()) {
+      if (!seenIds.has(id)) this.villagerMotion.delete(id);
     }
   }
 
@@ -845,6 +928,14 @@ export class ThreeVillageRenderer {
     };
   }
 
+  /** Return the live world-space label anchor for a moving entity (or null if static/absent). */
+  getLiveEntityAnchor(instanceId: string): Vec3 | null {
+    const live = this.villagerById.get(instanceId);
+    if (!live) return null;
+    const h = live.heightScale * 1.78;
+    return [live.group.position.x, -live.group.position.z, live.group.position.y + h + 0.55];
+  }
+
   pickAtScreenPoint(
     screenX: number,
     screenY: number,
@@ -865,9 +956,17 @@ export class ThreeVillageRenderer {
     let bestDistSq = Number.POSITIVE_INFINITY;
 
     for (const p of pickables) {
-      // Map planar (wx, wy, wz) AABB into Three.js Y-up (wx, wz, -wy)
-      box.min.set(p.bounds.min[0], p.bounds.min[2], -p.bounds.max[1]);
-      box.max.set(p.bounds.max[0], p.bounds.max[2], -p.bounds.min[1]);
+      const live = p.visualKind === "inhabitant" ? this.villagerById.get(p.instanceId) : undefined;
+      if (live) {
+        const pos = live.group.position;
+        const h = live.heightScale * 1.78 + 0.25;
+        box.min.set(pos.x - 0.55, pos.y, pos.z - 0.55);
+        box.max.set(pos.x + 0.55, pos.y + h, pos.z + 0.55);
+      } else {
+        // Map planar (wx, wy, wz) AABB into Three.js Y-up (wx, wz, -wy)
+        box.min.set(p.bounds.min[0], p.bounds.min[2], -p.bounds.max[1]);
+        box.max.set(p.bounds.max[0], p.bounds.max[2], -p.bounds.min[1]);
+      }
       const res = raycaster.ray.intersectBox(box, hitPt);
       if (res) {
         const dSq = raycaster.ray.origin.distanceToSquared(hitPt);
@@ -889,7 +988,13 @@ export class ThreeVillageRenderer {
     const v = new THREE.Vector3();
     const out: Array<{ entity: PickableEntity3D; x: number; y: number; depth: number }> = [];
     for (const p of pickables) {
-      v.set(p.labelAnchor[0], p.labelAnchor[2], -p.labelAnchor[1]);
+      const live = p.visualKind === "inhabitant" ? this.villagerById.get(p.instanceId) : undefined;
+      if (live) {
+        const pos = live.group.position;
+        v.set(pos.x, pos.y + live.heightScale * 1.78 + 0.55, pos.z);
+      } else {
+        v.set(p.labelAnchor[0], p.labelAnchor[2], -p.labelAnchor[1]);
+      }
       v.project(this.camera);
       if (v.z >= -1 && v.z <= 1 && Math.abs(v.x) <= 1.15 && Math.abs(v.y) <= 1.15) {
         out.push({
