@@ -60,7 +60,16 @@ def _summarize_geometry(geom: PlanarGeometry | None) -> dict[str, Any] | None:
         ],
     }
     if geom.geometry_type.value == "Point" and isinstance(geom.coordinates, list):
-        summary["coordinates"] = [round(float(geom.coordinates[0]), 1), round(float(geom.coordinates[1]), 1)]
+        summary["coordinates"] = [
+            round(float(geom.coordinates[0]), 1),
+            round(float(geom.coordinates[1]), 1),
+        ]
+    elif geom.geometry_type.value == "LineString" and isinstance(geom.coordinates, list):
+        summary["coordinates"] = [
+            [round(float(pt[0]), 1), round(float(pt[1]), 1)]
+            for pt in geom.coordinates[:32]
+            if isinstance(pt, (list, tuple)) and len(pt) == 2
+        ]
     return summary
 
 
