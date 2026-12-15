@@ -200,10 +200,9 @@ export default {
 
     const accessConfigured = Boolean(env.CF_ACCESS_TEAM_DOMAIN && env.CF_ACCESS_AUD);
 
-    // Cloudflare Access protects /auth/login at the edge and sets the CF_Authorization cookie.
-    // Once authenticated, redirect straight back into World Studio.
+    // Redirect legacy /auth/login to /admin (which is protected by Cloudflare Access at the edge).
     if (url.pathname === "/auth/login") {
-      const target = new URL("/?studio=1", url.origin);
+      const target = new URL("/admin", url.origin);
       return Response.redirect(target.toString(), 302);
     }
 
@@ -227,7 +226,7 @@ export default {
         auth_enabled: true,
         authenticated: identity !== null,
         email: identity?.email ?? null,
-        login_url: "/auth/login",
+        login_url: "/admin",
         logout_url: "/cdn-cgi/access/logout",
       });
     }
@@ -245,8 +244,8 @@ export default {
           return Response.json(
             {
               error: "Unauthorized",
-              detail: "Sign in with Cloudflare Access to edit this world or use AI authoring.",
-              login_url: "/auth/login",
+              detail: "Sign in at /admin with Cloudflare Access to edit this world or use AI authoring.",
+              login_url: "/admin",
             },
             { status: 401 },
           );

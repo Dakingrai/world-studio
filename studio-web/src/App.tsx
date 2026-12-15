@@ -62,6 +62,10 @@ export type StudioTab =
   | "history"
   | "notes";
 
+function isAdminPathname(pathname: string): boolean {
+  return pathname === "/admin" || pathname.startsWith("/admin/");
+}
+
 export const App: React.FC = () => {
   const [worlds, setWorlds] = useState<WorldRecord[]>([]);
   const [activeWorldId, setActiveWorldId] = useState<string | null>(null);
@@ -69,13 +73,23 @@ export const App: React.FC = () => {
   const [clockState, setClockState] = useState<WorldClockState | null>(null);
   const [calendarReadout, setCalendarReadout] = useState<CalendarReadout | null>(null);
   const [undoState, setUndoState] = useState<UndoState | null>(null);
-  const [appSurface, setAppSurface] = useState<AppSurface>(() => {
+  const [appSurface, setAppSurfaceState] = useState<AppSurface>(() => {
     if (typeof window !== "undefined") {
+      if (isAdminPathname(window.location.pathname)) return "studio";
       const params = new URLSearchParams(window.location.search);
       if (params.get("studio") === "1") return "studio";
     }
     return "world";
   });
+  const setAppSurface = useCallback((next: AppSurface) => {
+    setAppSurfaceState(next);
+    if (typeof window !== "undefined") {
+      const targetPath = next === "studio" ? "/admin" : "/";
+      if (window.location.pathname !== targetPath) {
+        window.history.pushState({}, "", targetPath);
+      }
+    }
+  }, []);
   const [authStatus, setAuthStatus] = useState<AuthStatus | null>(null);
   const [studioSection, setStudioSection] = useState<StudioSection>("shape_world");
   const [shapePromptHint, setShapePromptHint] = useState<string | null>(null);
@@ -182,6 +196,14 @@ export const App: React.FC = () => {
   }, [activeWorldId]);
 
   useEffect(() => {
+    const onPopState = () => {
+      setAppSurfaceState(isAdminPathname(window.location.pathname) ? "studio" : "world");
+    };
+    window.addEventListener("popstate", onPopState);
+    return () => window.removeEventListener("popstate", onPopState);
+  }, []);
+
+  useEffect(() => {
     void loadWorlds();
     void api
       .getAuthMe()
@@ -191,8 +213,7 @@ export const App: React.FC = () => {
       const params = new URLSearchParams(window.location.search);
       if (params.get("studio") === "1") {
         params.delete("studio");
-        const nextUrl = `${window.location.pathname}${params.toString() ? `?${params.toString()}` : ""}`;
-        window.history.replaceState({}, "", nextUrl);
+        window.history.replaceState({}, "", "/admin");
       }
     }
   }, [loadWorlds]);
@@ -594,7 +615,7 @@ export const App: React.FC = () => {
     );
   }
 
-  // Default Experience: "The World Is the Interface" — full-bleed 3D World!
+  // Default Experience on "/": pure full-bleed 3D World (Studio lives at /admin)
   if (appSurface === "world" && activeWorld) {
     return (
       <Explore3DWorkspace
@@ -604,9 +625,6 @@ export const App: React.FC = () => {
           setActiveWorldId(wid);
           setInspectedPoint(null);
           setInspectionResult(null);
-        }}
-        onEnterStudio={() => {
-          setAppSurface("studio");
         }}
         clock={clockState}
         calendar={calendarReadout}
@@ -839,7 +857,7 @@ export const App: React.FC = () => {
               </a>
             ) : (
               <a
-                href={authStatus.login_url ?? "/auth/login"}
+                href={authStatus.login_url ?? "/admin"}
                 className="studio-btn primary"
                 style={{ textDecoration: "none" }}
                 data-testid="studio-signin-link"
