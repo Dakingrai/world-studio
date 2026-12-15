@@ -68,6 +68,7 @@ function isAdminPathname(pathname: string): boolean {
 
 export const App: React.FC = () => {
   const [worlds, setWorlds] = useState<WorldRecord[]>([]);
+  const [worldsLoaded, setWorldsLoaded] = useState(false);
   const [activeWorldId, setActiveWorldId] = useState<string | null>(null);
   const [activeWorld, setActiveWorld] = useState<WorldRecord | null>(null);
   const [clockState, setClockState] = useState<WorldClockState | null>(null);
@@ -192,6 +193,8 @@ export const App: React.FC = () => {
       }
     } catch (err) {
       setErrorBanner(err instanceof Error ? err.message : String(err));
+    } finally {
+      setWorldsLoaded(true);
     }
   }, [activeWorldId]);
 
@@ -548,6 +551,91 @@ export const App: React.FC = () => {
     }
   };
 
+  // On public "/", never flash Studio chrome or empty-workspace forms while loading the 3D world.
+  if (appSurface === "world") {
+    if (!worldsLoaded || (activeWorldId && !activeWorld)) {
+      return (
+        <div
+          style={{
+            width: "100vw",
+            height: "100vh",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "linear-gradient(180deg, #dceaf2 0%, #eef5ef 100%)",
+            color: "#334155",
+            fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif",
+            fontSize: 15,
+            fontWeight: 500,
+          }}
+        >
+          Loading world…
+        </div>
+      );
+    }
+    if (!activeWorld) {
+      return (
+        <div
+          style={{
+            width: "100vw",
+            height: "100vh",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            background: "linear-gradient(180deg, #dceaf2 0%, #eef5ef 100%)",
+            color: "#334155",
+            fontFamily: "-apple-system, BlinkMacSystemFont, 'Inter', sans-serif",
+            fontSize: 15,
+          }}
+        >
+          {errorBanner || "No world is available yet."}
+        </div>
+      );
+    }
+    return (
+      <Explore3DWorkspace
+        world={activeWorld}
+        worlds={worlds}
+        onSelectWorld={(wid) => {
+          setActiveWorldId(wid);
+          setInspectedPoint(null);
+          setInspectionResult(null);
+        }}
+        clock={clockState}
+        calendar={calendarReadout}
+        activeChunks={activeChunks}
+        layers={layers}
+        archetypes={archetypes}
+        definitions={definitions}
+        singletons={singletons}
+        instances={instances}
+        relationships={relationships}
+        clockBusy={clockBusy}
+        isPlayingClock={isPlayingClock}
+        onTogglePlayClock={() => {
+          if (isPlayingClock) {
+            stopClockPlayback();
+          } else {
+            setTool("pan_inspect");
+            setIsPlayingClock(true);
+          }
+        }}
+        onPausePlayClock={stopClockPlayback}
+        onAdvanceClock={handleAdvanceClock}
+        onJumpToEntity={(instId) => {
+          setFocusedEntityId(instId);
+          setAppSurface("studio");
+          setStudioSection("inhabitants");
+        }}
+        onJumpTo2DMap={(xM, yM) => {
+          setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
+          setAppSurface("studio");
+          setStudioSection("geography");
+        }}
+      />
+    );
+  }
+
   if (worlds.length === 0 || showCreateWorldModal) {
     return (
       <div className="studio-shell">
@@ -612,52 +700,6 @@ export const App: React.FC = () => {
           </form>
         </main>
       </div>
-    );
-  }
-
-  // Default Experience on "/": pure full-bleed 3D World (Studio lives at /admin)
-  if (appSurface === "world" && activeWorld) {
-    return (
-      <Explore3DWorkspace
-        world={activeWorld}
-        worlds={worlds}
-        onSelectWorld={(wid) => {
-          setActiveWorldId(wid);
-          setInspectedPoint(null);
-          setInspectionResult(null);
-        }}
-        clock={clockState}
-        calendar={calendarReadout}
-        activeChunks={activeChunks}
-        layers={layers}
-        archetypes={archetypes}
-        definitions={definitions}
-        singletons={singletons}
-        instances={instances}
-        relationships={relationships}
-        clockBusy={clockBusy}
-        isPlayingClock={isPlayingClock}
-        onTogglePlayClock={() => {
-          if (isPlayingClock) {
-            stopClockPlayback();
-          } else {
-            setTool("pan_inspect");
-            setIsPlayingClock(true);
-          }
-        }}
-        onPausePlayClock={stopClockPlayback}
-        onAdvanceClock={handleAdvanceClock}
-        onJumpToEntity={(instId) => {
-          setFocusedEntityId(instId);
-          setAppSurface("studio");
-          setStudioSection("inhabitants");
-        }}
-        onJumpTo2DMap={(xM, yM) => {
-          setFocusMapTarget({ x: xM, y: yM, seq: Date.now() });
-          setAppSurface("studio");
-          setStudioSection("geography");
-        }}
-      />
     );
   }
 
